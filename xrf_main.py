@@ -1,9 +1,5 @@
-from stardist.models import StarDist2D
-from csbdeep.utils import normalize
-import tensorflow as tf
-
 import os
-from skimage import measure, io
+from skimage import measure, io, exposure, filters
 from skimage.segmentation import expand_labels
 import numpy as np
 import pandas as pd
@@ -11,9 +7,6 @@ import pandas as pd
 import xrf_clustering as xc
 import xrf_general_functions as xgf
 
-os.environ["CUDA_VISIBLE_DEVICES"] = "0"
-print("Num GPUs Available: ", len(tf.config.list_physical_devices('GPU')))
-model = StarDist2D(None, '2D_versatile_fluo_copy', basedir='.')
 
 def process_xrf(filename, image_dict, keys):
     img = io.imread(filename)
@@ -26,28 +19,29 @@ def process_xrf(filename, image_dict, keys):
     clean_key = matching_key.replace('w', '').replace('_', '')
     image_dict.setdefault(clean_key, {})
 
+    log_img = xgf.log_img(img)
+
     if matching_key == 'wP_':
         #normalized_image = exposure.rescale_intensity(img, in_range=(0, 255), out_range=(0, 1))
-        #img = util.img_as_uint(normalized_image) 
-        nuclei = img - img.min()
-        labels = xgf.segment_nuclei(nuclei)
+        #img = util.img_as_uint(normalized_image)
+        labels = xgf.segment_nuclei(log_img)
 
         # Extract cell properties
         df_nuclei = pd.DataFrame(
             measure.regionprops_table(
                 label_image=labels,
-                intensity_image=img,
+                intensity_image=log_img,
                 properties=('label', 'area', 'mean_intensity')
             )
         )
 
         # filter nuclei
-        intensity_thresh = img.mean() + img.std()
+        intensity_thresh = filters.threshold_yen(log_img) #log_img.mean() + log_img.std()
         df_nuclei_filtered = df_nuclei[
             (df_nuclei['mean_intensity'] > intensity_thresh) & 
-            (df_nuclei['area'] > 100)
+            (df_nuclei['area'] < 5000) & (df_nuclei['area'] > 100)
         ]
-        nuclei_filtered = xgf.draw_filtered_img(df_nuclei_filtered, labels)
+        nuclei_filtered = xgf.draw_filtered_img(labels, df_nuclei_filtered)
 
         #Label expansion
         expanded_labels, membrane_labels = xgf.create_membrane_nuclei(nuclei_filtered)
@@ -60,36 +54,35 @@ def process_xrf(filename, image_dict, keys):
         })
     
     elif matching_key == 'wCl_': # tissue channel
-        tissue_img = xgf.log_img(img)
-        tissue_threshold = tissue_img > 0
+        
+        tissue_threshold = log_img > 0
         image_dict[clean_key].update({
             'tissue_initial': img,
             'tissue_threshold': tissue_threshold
         })
     
     else: # element channels
-        element_img = xgf.log_img(img)
         # Estimate number of clusters automatically
-        nb_cluster = xc.measure_number_cluster(element_img)
+        nb_cluster = xc.measure_number_cluster(log_img)
         # Perform clustering + extract per-cluster statistics
-        clustered_image, cluster_df = xc.measure_clusters_properties_v2(element_img, nb_cluster, img)
+        clustered_image, cluster_df = xc.measure_clusters_properties(log_img, nb_cluster, img)
         image_dict[clean_key].update({
             'raw_data': img,
-            'log_image': element_img,
+            'log_image': log_img,
             'cluster': clustered_image,
             'dataframe': cluster_df
         })
             
     return image_dict
 
-def compute_tissue_properties(tissue_labels, element_raw_data):
+def compute_tissue_properties(tissue_labels, element_raw_data, size_tissue=20):
     """Compute tissue area and mean intensity for clusters > 20 px."""
     tissue_table = pd.DataFrame(measure.regionprops_table(
         tissue_labels, 
         element_raw_data, 
         properties=['area', 'mean_intensity']
     ))
-    tissue_area_table = tissue_table[tissue_table['area'] > 20]
+    tissue_area_table = tissue_table[tissue_table['area'] > size_tissue]
     return tissue_area_table['area'].sum(), tissue_area_table['mean_intensity'].mean()
 
 def process_region(labels, element_img, element_key, temp_df, region_name, df_results):

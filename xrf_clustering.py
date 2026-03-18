@@ -3,10 +3,10 @@ from sklearn.cluster import KMeans
 import numpy as np
 import pandas as pd
 
-import dask.array as da
-from dask.diagnostics import ProgressBar
-import dask.dataframe as dd
-import tensorflow as tf
+#import dask.array as da
+#from dask.diagnostics import ProgressBar
+#import dask.dataframe as dd
+#import tensorflow as tf
 
 from sklearn.metrics import silhouette_score
 from sklearn.cluster import KMeans
@@ -115,6 +115,18 @@ def measure_clusters_properties(img, num_clusters, raw_img, max_cluster_size=100
 
     return filtered_image, filtered_df
 
+def measure_cluster_element(img, image_dict, key):
+    # Estimate number of clusters automatically
+    nb_cluster = measure_number_cluster(img)
+    # Perform clustering + extract per-cluster statistics
+    clustered_image, cluster_df = measure_clusters_properties(img, nb_cluster, img)
+    image_dict[key].update({
+        #'raw_data': img,
+        'log_image': img,
+        'cluster': clustered_image,
+        'dataframe': cluster_df
+    })
+    return image_dict
 
 #def measure_clusters_properties_v2(img, num_clusters, raw_img):
     # Apply K-Means clustering
