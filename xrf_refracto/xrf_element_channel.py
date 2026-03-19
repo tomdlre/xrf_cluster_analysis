@@ -84,3 +84,5 @@ class ElementChannel:
         labels, df = xu.compute_region_properties(segmented, raw_img, min_area)
         cluster_labels = xu.draw_filtered_labels(labels, df)
         return cluster_labels, df
+    
+    

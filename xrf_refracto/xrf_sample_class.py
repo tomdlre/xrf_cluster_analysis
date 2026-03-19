@@ -105,7 +105,7 @@ class XRFSample:
 
     def remove_element(self, name: str):
         """Manually remove an element channel."""
-        del self.element[name]
+        del self.elements[name]
 
     # ------------------------------------------------------------------
     # Processing
@@ -114,8 +114,8 @@ class XRFSample:
     def process(self, nuclei_expansion_px: int = 15,
                 nuclei_min_area: int = 100,
                 cluster_min_k: int = 3,
-                cluster_max_k: int = 5,
-                cluster_n_init: int = 100) -> "XRFSample":
+                cluster_max_k: int = 25,
+                cluster_n_init: int = 50) -> "XRFSample":
         """
         Process all channels in order: nuclei -> tissue -> elements.
 
@@ -315,6 +315,38 @@ class XRFSample:
     @property
     def element_names(self) -> list[str]:
         return list(self.elements.keys())
+    
+    @property
+    def df_nuclei(self) -> pd.DataFrame:
+        """
+        Per-nucleus, per-element cluster summary. One row per (nucleus label, element).
+        Columns: label, element, region, num_clusters, cluster_sizes,
+                 cluster_intensities, average_element_intensity, samples.
+        Populated after combine().
+        """
+        if self._df_nuclei is None:
+            raise RuntimeError("Call combine() before accessing df_nuclei.")
+        return self._df_nuclei
+ 
+    @property
+    def df_membrane(self) -> pd.DataFrame:
+        """
+        Per-membrane-ring, per-element cluster summary. Same schema as df_nuclei.
+        Populated after combine().
+        """
+        if self._df_membrane is None:
+            raise RuntimeError("Call combine() before accessing df_membrane.")
+        return self._df_membrane
+ 
+    @property
+    def df_background(self) -> pd.DataFrame:
+        """
+        Non-cellular background cluster summary. Same schema as df_nuclei.
+        Populated after combine().
+        """
+        if self._df_background is None:
+            raise RuntimeError("Call combine() before accessing df_background.")
+        return self._df_background
 
     def get_element(self, name: str) -> ElementChannel:
         if name not in self.elements:

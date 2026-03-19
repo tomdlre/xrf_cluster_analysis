@@ -199,8 +199,8 @@ def compute_region_properties(segmented: np.ndarray, intensity: np.ndarray,
 # =============================================================================
 # Clustering
 # =============================================================================
-from dask import delayed
-def find_optimal_k(X: np.ndarray, min_k: int = 3, max_k: int = 5,
+
+def find_optimal_k(X: np.ndarray, min_k: int = 2, max_k: int = 8,
                    n_init: int = 100) -> int:
     """
     Find the number of KMeans clusters in [min_k, max_k] that maximises
@@ -224,7 +224,7 @@ def find_optimal_k(X: np.ndarray, min_k: int = 3, max_k: int = 5,
     best_score, best_k = -1, min_k
     for k in range(min_k, max_k + 1):
         labels = KMeans(
-            n_clusters=k, init='k-means++', max_iter=100, n_init=n_init
+            n_clusters=k, init='k-means++', max_iter=25, n_init=n_init
         ).fit_predict(X)
         score = silhouette_score(X, labels)
         if score > best_score:
@@ -254,7 +254,7 @@ def run_kmeans(img: np.ndarray, n_clusters: int) -> np.ndarray:
 
 
 def extract_small_cluster_mask(k_labels: np.ndarray,
-                                max_cluster_size: int = 10_000) -> np.ndarray:
+                                max_cluster_size: int = 100000) -> np.ndarray:
     """
     Build a boolean mask for pixels belonging to clusters below a size threshold.
 
@@ -278,3 +278,5 @@ def extract_small_cluster_mask(k_labels: np.ndarray,
         if size <= max_cluster_size:
             mask[k_labels == label] = True
     return mask
+
+

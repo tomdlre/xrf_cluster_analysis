@@ -151,7 +151,7 @@ class TissueChannel:
     def is_processed(self) -> bool:
         return self._processed
 
-    def compute_tissue_stats(self, element_raw: np.ndarray,
+    def compute_tissue_stats(self, element_log: np.ndarray,
                              min_area: int = 20) -> tuple[float, float]:
         """
         Compute total tissue area and mean element intensity over tissue regions.
@@ -171,7 +171,7 @@ class TissueChannel:
             raise RuntimeError("Call process() before compute_tissue_stats().")
 
         df = pd.DataFrame(measure.regionprops_table(
-            self.tissue_labels, element_raw,
+            self.tissue_labels, element_log,
             properties=['area', 'mean_intensity']
         ))
         df = df[df['area'] > min_area]
