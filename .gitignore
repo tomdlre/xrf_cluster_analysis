@@ -1,0 +1,7 @@
+*.pth
+/docs/
+/data/
+/models/
+/results/
+/src/old/
+/src/__pycache__/
