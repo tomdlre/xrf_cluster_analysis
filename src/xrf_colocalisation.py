@@ -6,6 +6,8 @@ from scipy.spatial import cKDTree
 from scipy.stats import pearsonr
 from itertools import combinations
 from tqdm import tqdm
+
+
 #Co-localisation analysis, Pearson for correlation and Manders for co-occurence
 def pearson_colocalization_matrix(processed, elements):
     """Pairwise Pearson correlation between element maps (global colocalization)."""
@@ -71,6 +73,52 @@ def plot_colocalization_matrix(valid_elements, corr, out_path=None):
     if out_path:
         fig.savefig(out_path, dpi=150)
         return fig
+
+
+def build_manders_matrix(manders_df, elements):
+    """
+    Build an asymmetric N x N matrix from the long-format Manders table:
+    entry [i, j] = "fraction of element i's signal inside element j's
+    footprint" — same row/column convention as the Pearson heatmap you
+    already have, so the two can be read side by side directly (unlike
+    Pearson r, this matrix is NOT symmetric — that asymmetry IS the point).
+    """
+    n = len(elements)
+    idx = {el: i for i, el in enumerate(elements)}
+    mat = np.full((n, n), np.nan)
+    for _, row in manders_df.iterrows():
+        i, j = idx[row['Element_A']], idx[row['Element_B']]
+        mat[i, j] = row['M1 (A within B)']  # A within B
+        mat[j, i] = row['M2 (B within A)']  # B within A
+    return mat
+
+def plot_manders_heatmap(manders_df, elements, out_path=None):
+    """
+    Full pairwise Manders matrix as a heatmap. Reading direction: cell
+    [row, col] = "fraction of ROW element's signal found within COLUMN
+    element's footprint." Compare a cell to its mirror across the diagonal
+    to see symmetry at a glance (Cl-S should look similar in both
+    directions; Ca-Zn should look very different).
+    """
+    mat = build_manders_matrix(manders_df, elements)
+    fig, ax = plt.subplots(figsize=(0.5 * len(elements) + 3, 0.5 * len(elements) + 3))
+    im = ax.imshow(mat, vmin=0, vmax=1, cmap="viridis")
+    ax.set_xticks(range(len(elements)))
+    ax.set_xticklabels(elements, rotation=90)
+    ax.set_yticks(range(len(elements)))
+    ax.set_yticklabels(elements)
+    for i in range(len(elements)):
+        for j in range(len(elements)):
+            if not np.isnan(mat[i, j]):
+                ax.text(j, i, f"{mat[i, j]:.4f}", ha='center', va='center',
+                        fontsize=7, color='white' if mat[i, j] < 0.5 else 'black')
+    fig.colorbar(im, label="Manders coefficient (row within column)")
+    ax.set_title("Manders coefficients — row within column")
+    fig.tight_layout()
+    if out_path:
+        fig.savefig(out_path, dpi=150)
+    return fig
+
 
 def find_correlated_pairs(valid_elements, corr, threshold=0.25):
     """
@@ -316,7 +364,7 @@ def generate_proximity_matrix(region_dict, min_area=10.0):
             
     return matrix
 
-def plot_proximity_matrix(matrix, title="XRF Hotspot Proximity (Mean Distance)"):
+def plot_proximity_matrix(matrix, title="XRF Hotspot Proximity (Mean Distance)", out_path=None):
     """
     Plots a heatmap of the proximity matrix, masking the diagonal.
     """
@@ -336,4 +384,6 @@ def plot_proximity_matrix(matrix, title="XRF Hotspot Proximity (Mean Distance)")
     plt.xlabel("Element B", fontsize=12)
     plt.ylabel("Element A", fontsize=12)
     plt.tight_layout()
+    if out_path:
+        plt.savefig(out_path, dpi=150, bbox_inches='tight')
     plt.show()
