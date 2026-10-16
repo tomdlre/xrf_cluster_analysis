@@ -272,14 +272,28 @@ def plot_morphology_fingerprint(full_df):
     plt.grid(True, alpha=0.3)
     plt.tight_layout()
     plt.show()
+
+# --- Plot 2: Intensity/Size quadrant ---
+    plt.figure(figsize=(8, 8))
+    sns.scatterplot(data=df_summary, x='Mean_Area', y='Mean_Intensity',
+                     hue='Element', s=100, style='Element', palette='viridis', alpha=0.8)
+    for _, row in df_summary.iterrows():  # iterrows instead of positional indexing — safer if index isn't a clean range
+        plt.text(row['Mean_Area'] - 0.002, row['Mean_Intensity'] + 0.003,
+                  row['Element'], fontsize=10)
+    plt.title("Morphological Fingerprints: Intensity compactness", fontsize=14)
+    plt.xlabel("Average Area", fontsize=12)
+    plt.ylabel("Average Intensity", fontsize=12)
+    plt.grid(True, alpha=0.3)
+    plt.tight_layout()
+    plt.show()    
  
     # --- Plot 2: Comparative bar chart ---
-    df_summary.set_index('Element')[['Mean_Area']].plot(kind='bar', figsize=(12, 6), color='teal')
-    plt.title("Average Size & Concentration per Element", fontsize=14)
-    plt.ylabel("Value")
-    plt.xticks(rotation=45)
-    plt.tight_layout()
-    plt.show()
+    #df_summary.set_index('Element')[['Mean_Area']].plot(kind='bar', figsize=(12, 6), color='teal')
+    #plt.title("Average Size & Concentration per Element", fontsize=14)
+    #plt.ylabel("Value")
+    #plt.xticks(rotation=45)
+    #plt.tight_layout()
+    #plt.show()
  
     return df_summary
  

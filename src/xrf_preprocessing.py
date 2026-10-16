@@ -35,7 +35,7 @@ def remove_spatial_background(img, radius=25):
     """
     return white_tophat(img, disk(radius))
 
-def normalize_robust(img, low_pct=85, high_pct=99.9, clip=True):
+def normalize_robust(img, low_pct=65, high_pct=99.9, clip=True):
     """
     NOTE: kept for backward compatibility / cases where you genuinely need
     data in [0, 1] (e.g. feeding into an algorithm that assumes that range).
@@ -52,16 +52,17 @@ def normalize_robust(img, low_pct=85, high_pct=99.9, clip=True):
     return np.clip(out, 0, 1) if clip else out
 
 
-def preprocess_stack(maps, elements, sigma=1.0, bg_radius=25):
+def preprocess_stack(maps, elements, sigma=1, bg_radius=25, normalize=False):
     """Run smoothing -> background removal -> normalization for each element."""
     processed = {}
     for el in elements:
         if el not in maps:
             continue
         img = maps[el]
-        #img = smooth(img, sigma=sigma)
-        img = remove_spatial_background(img, radius=bg_radius)
-        #img = img.astype(float) / np.max(img)
-        img = normalize_robust(img)
+        #img = smooth(img, sigma)
+        #img = remove_spatial_background(img, radius=bg_radius)
+        if normalize:
+            img = normalize_robust(img)
         processed[el] = img
+
     return processed
