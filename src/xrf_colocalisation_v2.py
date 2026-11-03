@@ -41,20 +41,43 @@ def _stack(channels, elements):
     return els, np.stack(cols)
 
 
-def pearson_matrix(channels, elements):
-    """Pearson: do intensities co-vary LINEARLY across the image?
+def _stack(channels, elements):
+    """(element list, float matrix [n, npix]) — labels/masks binarized."""
+    els = [e for e in elements if e in channels]
+    cols = []
+    for e in els:
+        ch = channels[e]
+        if ch.dtype == bool or np.issubdtype(ch.dtype, np.integer):
+            ch = (ch > 0).astype(np.float64)   # object layer -> area
+        else:
+            ch = np.clip(ch, 0, None).astype(np.float64)
+        cols.append(ch.ravel())
+    return els, np.stack(cols)
+
+
+def pearson_matrix(channels, elements, roi=None):
+    """Pearson: do intensities co-vary LINEARLY?
     Bright-pixel-sensitive; symmetric; no thresholds.
+    roi: restrict to these pixels (mask/labels > 0) — outside pixels are
+    EXCLUDED, not zeroed: zero-filling would add artificial (0,0)
+    agreement and inflate the correlation by the ROI silhouette.
     Empty (constant) elements produce a nan row/column."""
     els, X = _stack(channels, elements)
+    if roi is not None:
+        X = X[:, roi.ravel() > 0]
     with np.errstate(invalid='ignore', divide='ignore'):
         C = np.corrcoef(X)
     return els, C
 
 
-def spearman_matrix(channels, elements):
+def spearman_matrix(channels, elements, roi=None):
     """Spearman: do the RANKS co-vary? Monotone, outlier-immune,
-    invariant to gamma/log display transforms. Symmetric."""
+    invariant to gamma/log display transforms. Symmetric.
+    roi: restrict to these pixels (excluded, not zeroed — see
+    pearson_matrix for why zero-filling biases the result)."""
     els, X = _stack(channels, elements)
+    if roi is not None:
+        X = X[:, roi.ravel() > 0]
     ok = X.std(axis=1) > 0
     C = np.full((len(els), len(els)), np.nan)
     if ok.sum() > 1:
@@ -63,7 +86,7 @@ def spearman_matrix(channels, elements):
     return els, C
 
 
-def manders_matrix(channels, elements, presence_pct=99.0):
+def manders_matrix(channels, elements, presence_pct=99.0, roi=None):
     """
     Manders: what fraction of A's signal lives where B is PRESENT?
 
@@ -72,40 +95,44 @@ def manders_matrix(channels, elements, presence_pct=99.0):
     for every element). presence_pct ignored for masks/labels:
     the mask itself is presence.
 
+    roi: restrict everything (presence percentiles AND signal sums) to
+    these pixels (mask/labels > 0). Do NOT premultiply maps by the mask:
+    zero-filling changes the percentile semantics (with a small ROI the
+    threshold silently drops to 0 and 'present' becomes 'any signal').
+
     Returns (els, M1, M2, coverage):
         M1[i, j] = fraction of i's signal where j is present
         M2[i, j] = fraction of j's signal where i is present
-        coverage[el] = fraction of image 'present' (sanity flag:
+        coverage[el] = fraction of ROI pixels 'present' (sanity flag:
         pairs with both coverages < ~0.3% give noise-level Manders).
     """
     els, X = _stack(channels, elements)
-    shapes = [channels[e].shape for e in els]
-    is_object = [(channels[e].dtype == bool
-                  or np.issubdtype(channels[e].dtype, np.integer))
-                 for e in els]
-
-    presence, signal = [], []
-    for k, e in enumerate(els):
-        if is_object[k]:
-            p = X[k].reshape(shapes[k]) > 0
-        else:
-            p = (X[k] > np.percentile(X[k], presence_pct)).reshape(shapes[k])
-        presence.append(p)
-        signal.append(X[k].reshape(shapes[k]))
-
     n = len(els)
+    rm = roi.ravel() > 0 if roi is not None else None
+
+    presence = []
+    for k in range(n):
+        vals = X[k][rm] if rm is not None else X[k]
+        thr = np.percentile(vals, presence_pct)
+        p = X[k] > thr
+        if rm is not None:
+            p &= rm
+        presence.append(p)
+
     M1 = np.full((n, n), np.nan)
     M2 = np.full((n, n), np.nan)
     for i in range(n):
-        tot_i = signal[i][presence[i]].sum()
+        tot_i = X[i][presence[i]].sum()
         for j in range(n):
-            tot_j = signal[j][presence[j]].sum()
+            tot_j = X[j][presence[j]].sum()
             both = presence[i] & presence[j]
             if tot_i > 0:
-                M1[i, j] = signal[i][both].sum() / tot_i
+                M1[i, j] = X[i][both].sum() / tot_i
             if tot_j > 0:
-                M2[i, j] = signal[j][both].sum() / tot_j
-    coverage = {e: float(presence[k].mean()) for k, e in enumerate(els)}
+                M2[i, j] = X[j][both].sum() / tot_j
+    n_roi = int(rm.sum()) if rm is not None else X.shape[1]
+    coverage = {e: float(presence[k].sum() / n_roi)
+                for k, e in enumerate(els)}
     return els, M1, M2, coverage
 
 
