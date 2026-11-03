@@ -1,0 +1,258 @@
+"""
+colocal.py — colocalization/correlation for XRF element maps.
+
+One function per measure, all with the same calling convention:
+    pearson_matrix(channels, elements)     -> (els, matrix)
+    spearman_matrix(channels, elements)    -> (els, matrix)
+    manders_matrix(channels, elements, presence_pct) -> (els, M1, M2, coverage)
+    object_colocalization(points_a, points_b, r_max) -> dict
+
+`channels` = dict el -> 2D array. Raw float maps use intensities;
+bool masks / int label images are binarized (>0) and treated as areas.
+So the SAME functions work on raw maps and on cluster/segmentation masks.
+
+Batch / conditions:
+    batch_similarity(sample_mats)   sample -> matrix  => sample x sample similarity
+    mantel_p(mat_a, mat_b)          significance for one structure comparison
+"""
+
+import numpy as np
+import pandas as pd
+from scipy.stats import spearmanr
+from scipy.spatial import KDTree
+
+__all__ = ['pearson_matrix', 'spearman_matrix', 'manders_matrix',
+           'object_colocalization', 'plot_heatmap', 'plot_pair',
+           'batch_similarity', 'mantel_p']
+
+
+# ------------------------------------------------------------ one measure
+def _stack(channels, elements):
+    """(element list, float matrix [n, npix]) — labels/masks binarized."""
+    els = [e for e in elements if e in channels]
+    cols = []
+    for e in els:
+        ch = channels[e]
+        if ch.dtype == bool or np.issubdtype(ch.dtype, np.integer):
+            ch = (ch > 0).astype(np.float64)   # object layer -> area
+        else:
+            ch = np.clip(ch, 0, None).astype(np.float64)
+        cols.append(ch.ravel())
+    return els, np.stack(cols)
+
+
+def pearson_matrix(channels, elements):
+    """Pearson: do intensities co-vary LINEARLY across the image?
+    Bright-pixel-sensitive; symmetric; no thresholds.
+    Empty (constant) elements produce a nan row/column."""
+    els, X = _stack(channels, elements)
+    with np.errstate(invalid='ignore', divide='ignore'):
+        C = np.corrcoef(X)
+    return els, C
+
+
+def spearman_matrix(channels, elements):
+    """Spearman: do the RANKS co-vary? Monotone, outlier-immune,
+    invariant to gamma/log display transforms. Symmetric."""
+    els, X = _stack(channels, elements)
+    ok = X.std(axis=1) > 0
+    C = np.full((len(els), len(els)), np.nan)
+    if ok.sum() > 1:
+        R = spearmanr(X[ok].T, axis=0).statistic
+        C[np.ix_(ok, ok)] = np.atleast_2d(R)
+    return els, C
+
+
+def manders_matrix(channels, elements, presence_pct=99.0):
+    """
+    Manders: what fraction of A's signal lives where B is PRESENT?
+
+    'Present' for raw maps = this element's own brightest
+    (100 - presence_pct)% of pixels (per-element relative: same meaning
+    for every element). presence_pct ignored for masks/labels:
+    the mask itself is presence.
+
+    Returns (els, M1, M2, coverage):
+        M1[i, j] = fraction of i's signal where j is present
+        M2[i, j] = fraction of j's signal where i is present
+        coverage[el] = fraction of image 'present' (sanity flag:
+        pairs with both coverages < ~0.3% give noise-level Manders).
+    """
+    els, X = _stack(channels, elements)
+    shapes = [channels[e].shape for e in els]
+    is_object = [(channels[e].dtype == bool
+                  or np.issubdtype(channels[e].dtype, np.integer))
+                 for e in els]
+
+    presence, signal = [], []
+    for k, e in enumerate(els):
+        if is_object[k]:
+            p = X[k].reshape(shapes[k]) > 0
+        else:
+            p = (X[k] > np.percentile(X[k], presence_pct)).reshape(shapes[k])
+        presence.append(p)
+        signal.append(X[k].reshape(shapes[k]))
+
+    n = len(els)
+    M1 = np.full((n, n), np.nan)
+    M2 = np.full((n, n), np.nan)
+    for i in range(n):
+        tot_i = signal[i][presence[i]].sum()
+        for j in range(n):
+            tot_j = signal[j][presence[j]].sum()
+            both = presence[i] & presence[j]
+            if tot_i > 0:
+                M1[i, j] = signal[i][both].sum() / tot_i
+            if tot_j > 0:
+                M2[i, j] = signal[j][both].sum() / tot_j
+    coverage = {e: float(presence[k].mean()) for k, e in enumerate(els)}
+    return els, M1, M2, coverage
+
+
+# ------------------------------------------------------ punctate clusters
+def object_colocalization(points_a, points_b, r_max=3.0):
+    """Do particles of A and B coincide? (centroid KDTree, r_max = 'same
+    particle' in px). Returns asymmetric coincidence fractions."""
+    a, b = np.asarray(points_a, float), np.asarray(points_b, float)
+    if len(a) == 0 or len(b) == 0:
+        return {'n_a': len(a), 'n_b': len(b),
+                'frac_a_with_b': np.nan, 'frac_b_with_a': np.nan,
+                'median_dist': np.nan}
+    da, _ = KDTree(b).query(a, k=1)
+    db, _ = KDTree(a).query(b, k=1)
+    return {'n_a': len(a), 'n_b': len(b),
+            'frac_a_with_b': float((da <= r_max).mean()),
+            'frac_b_with_a': float((db <= r_max).mean()),
+            'median_dist': float(np.median(np.concatenate([da, db])))}
+
+
+# ------------------------------------------------------------- plots
+def plot_heatmap(mat, elements, title='', diverging=True,
+                 vmin=None, vmax=None, fmt='{:.2f}', ax=None):
+    """Element x element heatmap WITH the value printed in each square.
+    diverging=True (Pearson/Spearman: red-blue, -1..1) or False
+    (Manders/overlap: sequential, 0..1)."""
+    import matplotlib.pyplot as plt
+    n = len(elements)
+    if ax is None:
+        fig, ax = plt.subplots(figsize=(0.45 * n + 3, 0.45 * n + 2))
+    else:
+        fig = ax.figure
+    vmin = (-1 if diverging else 0) if vmin is None else vmin
+    vmax = 1 if vmax is None else vmax
+    im = ax.imshow(mat, cmap='RdBu_r' if diverging else 'viridis',
+                   vmin=vmin, vmax=vmax)
+    for i in range(n):
+        for j in range(n):
+            v = mat[i, j]
+            if np.isfinite(v):
+                ax.text(j, i, fmt.format(v), ha='center', va='center',
+                        fontsize=8,
+                        color='k' if (diverging) or
+                               (not diverging and v > 0.5) else 'w')
+    ax.set_xticks(range(n)); ax.set_xticklabels(elements, rotation=90)
+    ax.set_yticks(range(n)); ax.set_yticklabels(elements)
+    ax.set_title(title)
+    fig.colorbar(im, ax=ax, fraction=0.046)
+    return fig, ax
+
+
+def plot_pair(channels, a, b, log=True, bins=128, ax=None):
+    """The single-pair deep-dive: A vs B intensity scatter (log-log).
+    Shows what no matrix cell can: correlation strength, saturation,
+    the shared background floor, hotspot leverage."""
+    import matplotlib.pyplot as plt
+    if ax is None:
+        fig, ax = plt.subplots(figsize=(5.5, 5.5))
+    else:
+        fig = ax.figure
+    x = np.clip(channels[a], 0, None).ravel()
+    y = np.clip(channels[b], 0, None).ravel()
+    if log:
+        x, y = np.log1p(x), np.log1p(y)
+    ax.hist2d(x, y, bins=bins, cmin=1, cmap='viridis')
+    ax.set_xlabel(a); ax.set_ylabel(b)
+    ax.set_title(f'{a} vs {b}' + (' (log1p)' if log else ''))
+    return fig, ax
+
+
+# ------------------------------------------------------------ batch
+def _triu_vec(mat):
+    """Upper triangle (k=1): matrix is symmetric, diagonal trivial."""
+    m = np.asarray(mat, float)
+    return m[np.triu_indices(m.shape[0], k=1)]
+
+
+def _pair_corr(u, v):
+    m = np.isfinite(u) & np.isfinite(v)
+    if m.sum() > 2 and u[m].std() > 0 and v[m].std() > 0:
+        return np.corrcoef(u[m], v[m])[0, 1]
+    return np.nan
+
+
+def batch_similarity(sample_mats, remove_mean=True):
+    """
+    Do element-relationship STRUCTURES agree across samples?
+
+    sample_mats : dict sample -> (n_elements x n_elements) matrix
+                  (from pearson_matrix / spearman_matrix)
+    remove_mean : subtract the batch-mean structure first. Recommended:
+        every sample shares an anatomy-driven base pattern which
+        otherwise inflates all similarities toward ~0.8.
+
+    Returns (samples, similarity_matrix).
+    """
+    samples = list(sample_mats)
+    V = np.stack([_triu_vec(sample_mats[s]) for s in samples])
+    if remove_mean:
+        V = V - V.mean(axis=0, keepdims=True)
+    S = np.array([[_pair_corr(V[i], V[j]) for j in range(len(V))]
+                  for i in range(len(V))])
+    return samples, S
+
+
+def mantel_p(mat_a, mat_b, n_perm=1000, seed=0):
+    """
+    Significance of similarity between two correlation structures.
+    Element-label permutation (NOT naive vector correlation: matrix
+    entries are dependent — Ca-Zn and Ca-P share Ca — so the naive
+    p-value is anticonservative).
+    Returns (similarity, p).
+    """
+    rng = np.random.default_rng(seed)
+    A = np.asarray(mat_a, float)
+    obs = _pair_corr(_triu_vec(A), _triu_vec(mat_b))
+    if not np.isfinite(obs):
+        return obs, np.nan
+    count = 0
+    for _ in range(n_perm):
+        p = rng.permutation(A.shape[0])
+        sim = _pair_corr(_triu_vec(A[p][:, p]), _triu_vec(mat_b))
+        if np.isfinite(sim) and abs(sim) >= abs(obs):
+            count += 1
+    return obs, (count + 1) / (n_perm + 1)
+
+
+# ------------------------------------------------------------ usage
+if __name__ == '__main__':
+    # Independent measures — call whichever you want:
+    #
+    # els, pear  = pearson_matrix(maps, kept_elements)
+    # _,   spear = spearman_matrix(maps, kept_elements)
+    # els, M1, M2, cov = manders_matrix(maps, kept_elements, presence_pct=99)
+    #
+    # Same functions on cluster/segmentation masks:
+    # masks = {el: labels[el] > 0 for el in kept_elements}
+    # els, M1, M2, cov = manders_matrix(masks, kept_elements)
+    #
+    # Plots: annotated heatmaps for the overview, scatter for one pair.
+    # fig, ax = plot_heatmap(spear, els, 'Spearman', diverging=True)
+    # fig, ax = plot_heatmap(M1, els, 'M1 (row in col)', diverging=False)
+    # fig, ax = plot_pair(maps, 'Fe', 'Zn')
+    #
+    # Batch:
+    # mats = {s: spearman_matrix(maps_batch[s], kept_elements)[1]
+    #         for s in maps_batch}
+    # samples, S = batch_similarity(mats, remove_mean=True)
+    # sim, p = mantel_p(mats['ctrl1'], mats['treated1'])
+    print(__doc__)
