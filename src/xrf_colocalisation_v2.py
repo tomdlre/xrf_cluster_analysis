@@ -100,9 +100,11 @@ def manders_matrix(channels, elements, presence_pct=99.0, roi=None):
     zero-filling changes the percentile semantics (with a small ROI the
     threshold silently drops to 0 and 'present' becomes 'any signal').
 
-    Returns (els, M1, M2, coverage):
-        M1[i, j] = fraction of i's signal where j is present
-        M2[i, j] = fraction of j's signal where i is present
+    Returns (els, M, coverage):
+        M[i, j]  = fraction of i's (row) signal where j (column) is present.
+        The classic M1/M2 pair for elements i, j is the mirrored pair
+        M[i, j] (i's signal in j) and M[j, i] (j's signal in i).
+        Values read as percentages of SIGNAL MASS, not area.
         coverage[el] = fraction of ROI pixels 'present' (sanity flag:
         pairs with both coverages < ~0.3% give noise-level Manders).
     """
@@ -119,21 +121,17 @@ def manders_matrix(channels, elements, presence_pct=99.0, roi=None):
             p &= rm
         presence.append(p)
 
-    M1 = np.full((n, n), np.nan)
-    M2 = np.full((n, n), np.nan)
+    M = np.full((n, n), np.nan)
     for i in range(n):
         tot_i = X[i][presence[i]].sum()
         for j in range(n):
-            tot_j = X[j][presence[j]].sum()
             both = presence[i] & presence[j]
             if tot_i > 0:
-                M1[i, j] = X[i][both].sum() / tot_i
-            if tot_j > 0:
-                M2[i, j] = X[j][both].sum() / tot_j
+                M[i, j] = X[i][both].sum() / tot_i
     n_roi = int(rm.sum()) if rm is not None else X.shape[1]
     coverage = {e: float(presence[k].sum() / n_roi)
                 for k, e in enumerate(els)}
-    return els, M1, M2, coverage
+    return els, M, coverage
 
 
 # ------------------------------------------------------ punctate clusters
@@ -201,6 +199,99 @@ def plot_pair(channels, a, b, log=True, bins=128, ax=None):
     ax.set_xlabel(a); ax.set_ylabel(b)
     ax.set_title(f'{a} vs {b}' + (' (log1p)' if log else ''))
     return fig, ax
+
+# ------------------------------------------------------- significance
+def _crop_to_block_multiple(img, block_size):
+    """Crop (never zero-pad) to a multiple of block_size — padding
+    would let fake all-zero blocks land inside the domain after
+    shuffling and contaminate the null distribution."""
+    h, w = img.shape
+    return img[: (h // block_size) * block_size,
+               : (w // block_size) * block_size]
+
+
+def _block_shuffle(img, block_size, rng):
+    """Shuffle block_size x block_size tiles, vectorized. Preserves
+    everything inside blocks (noise, cluster shapes, quantization),
+    destroys only the large-scale arrangement."""
+    h, w = img.shape
+    nbh, nbw = h // block_size, w // block_size
+    blocks = (img.reshape(nbh, block_size, nbw, block_size)
+                 .transpose(0, 2, 1, 3)
+                 .reshape(nbh * nbw, block_size, block_size))
+    perm = rng.permutation(nbh * nbw)
+    return (blocks[perm].reshape(nbh, nbw, block_size, block_size)
+                        .transpose(0, 2, 1, 3)
+                        .reshape(h, w))
+
+
+def costes_p(map_a, map_b, block_size=8, iterations=500, seed=0):
+    """
+    Costes randomization test (Costes et al. 2004): is the real Pearson r
+    between two maps higher than expected from randomly block-shuffled
+    versions of map_b (map_a is never shuffled)?
+
+    The block shuffle preserves LOCAL texture (noise, cluster shapes,
+    quantization) while destroying the large-scale pairing — a far more
+    honest null than pixel shuffling. block_size should be ~2-3x the
+    typical structure scale: too small, blocks fragment structures
+    (null too easy to beat); too large, structures stay intact
+    (null too hard to beat). Try block_size in {8, 16, 32} on one
+    pair and check p is stable.
+
+    Returns (real_r, p_value, null_distribution). Plot the histogram
+    with the real_r line yourself — that figure belongs in a paper.
+    """
+    rng = np.random.RandomState(seed)
+    a = _crop_to_block_multiple(np.asarray(map_a, float), block_size)
+    b = _crop_to_block_multiple(np.asarray(map_b, float), block_size)
+    flat_a = a.ravel()
+    centered_a = flat_a - flat_a.mean()
+    std_a = centered_a.std()
+    n = flat_a.size
+
+    real_r = np.corrcoef(flat_a, b.ravel())[0, 1]
+
+    null = np.empty(iterations)
+    for i in range(iterations):
+        sb = _block_shuffle(b, block_size, rng).ravel()
+        cb = sb - sb.mean()
+        null[i] = (centered_a @ cb) / (n * std_a * cb.std())
+    p = (np.sum(null >= real_r) + 1) / (iterations + 1)
+    return real_r, p, null
+
+
+# ------------------------------------------------------------ selection
+def pairs_above(elements, corr, threshold=0.25):
+    """DataFrame of pairs with |r| >= threshold, strongest first."""
+    rows = []
+    n = len(elements)
+    for i in range(n):
+        for j in range(i + 1, n):
+            v = corr[i, j]
+            if np.isfinite(v) and abs(v) >= threshold:
+                rows.append({'element_a': elements[i],
+                             'element_b': elements[j], 'r': v})
+    return pd.DataFrame(rows).sort_values('r', key=np.abs,
+                                          ascending=False,
+                                          ignore_index=True)
+
+
+def lone_elements(elements, corr, threshold=0.25):
+    """
+    Elements with |r| < threshold against EVERY other element.
+    Use to FLAG loners for review — do not auto-drop: an element that
+    correlates with nothing may be the informative independent signal.
+    Returns (lone, connected).
+    """
+    n = len(elements)
+    lone, connected = [], []
+    for i, el in enumerate(elements):
+        others = [corr[i, j] for j in range(n) if j != i]
+        (connected if others and
+                   max(abs(v) for v in others if np.isfinite(v)) >= threshold
+         else lone).append(el)
+    return lone, connected
 
 
 # ------------------------------------------------------------ batch
