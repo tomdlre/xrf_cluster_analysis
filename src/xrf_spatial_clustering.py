@@ -3,126 +3,92 @@ import pandas as pd
 import seaborn as sns
 import matplotlib.pyplot as plt
 from skimage import filters, measure
-from skimage.filters import threshold_multiotsu
+from scipy.ndimage import median_filter, gaussian_filter
+from skimage.filters import apply_hysteresis_threshold
+from skimage.morphology import remove_small_objects
 from scipy.stats import kruskal
 
-#Spatial clustering
-def log_transform(img, epsilon=None):
-    """
-    Log-compress pixel intensities before clustering. XRF intensity is
-    usually heavily right-skewed (lots of low background, a few genuine
-    hotspots); clustering on raw values lets a handful of extreme pixels
-    dominate the distance metric, while log-compression keeps faint and
-    bright regions both distinguishable to KMeans without hard percentile
-    clipping (the same clipping problem we ran into with normalize_robust
-    earlier applies here too, so log is the better fit for this step).
-    """
-    if epsilon is None:
-        nonzero = img[img > 0]
-        epsilon = float(nonzero.min() * 0.5) if nonzero.size > 0 else 1e-6
-    return np.log(img + epsilon)
+try:
+    from joblib import Parallel, delayed
+    HAS_JOBLIB = True
+except ImportError:
+    HAS_JOBLIB = False
 
 
-def segment_element_otsu(img, classes=3, hot_class=None, use_log=False):
+#Texture maps
+def texture_map(img, smooth_sigma=1.0, level_floor=None):
     """
-    Segment a single element map using multi-level Otsu thresholding.
- 
-    Parameters
-    ----------
-    img : 2D array
-        A single element's (preprocessed) intensity map.
-    classes : int
-        Number of intensity classes to split the histogram into (e.g. 3 ->
-        background / mid / hot). Unlike the KMeans version, this is set
-        directly rather than auto-selected by a clustering-validation
-        metric — Otsu doesn't have a natural equivalent of silhouette
-        score, and in practice this is usually chosen by domain knowledge
-        (how many meaningful intensity tiers you expect) rather than
-        optimized automatically.
-    hot_class : int or None
-        Which class index counts as "the accumulation region" of interest.
-        Defaults to the highest class (classes - 1), i.e. the brightest
-        tier.
-    use_log : bool
-        Log-compress intensities before thresholding (recommended — same
-        rationale as for the KMeans version: keeps faint and bright
-        regions both distinguishable without hard percentile clipping).
- 
-    Returns
-    -------
-    label_img : 2D int array, values 0..classes-1
-    mask : 2D bool array — the selected "hot" class
-    thresholds : 1D array of the classes-1 cut points (in feature space,
-        i.e. log-space if use_log=True)
+    Relative-contrast map: |smoothed - med5| / local level.
+
+    Cluster on quiet background  -> high (compact outlier, small level)
+    Grainy accumulation patch     -> suppressed (large local level)
+    Pixel noise                   -> reduced by smooth_sigma; the level
+                                    floor stops the quantization explosion
+                                    on dim maps (division by ~rounding step).
     """
-    feat_img = log_transform(img) if use_log else img
-    try:
-        thresholds = threshold_multiotsu(feat_img, classes=classes)
-    except ValueError:
-        # Happens if the image is (near-)constant, e.g. an element with
-        # essentially no signal anywhere — nothing meaningful to segment.
-        thresholds = np.array([])
-        label_img = np.zeros(feat_img.shape, dtype=int)
-        return label_img, np.zeros(feat_img.shape, dtype=bool), thresholds
- 
-    label_img = np.digitize(feat_img, bins=thresholds)
-    hot = (classes - 1) if hot_class is None else hot_class
-    mask = label_img == hot
-    return label_img, mask, thresholds
- 
+    img = np.clip(img, 0, None).astype(np.float64)
+    sm = gaussian_filter(img, smooth_sigma) if smooth_sigma else img
+    roughness = np.abs(sm - median_filter(sm, size=5))
+    local_level = median_filter(img, size=20)
+    if level_floor is None:
+        uniq = np.unique(img[img > 0])
+        level_floor = float(np.min(np.diff(uniq))) if uniq.size > 1 else 0.01
+    local_level = np.maximum(local_level, 2 * level_floor)
+    return roughness / local_level
+
+def _to_feat(img, use_log):
+    """Clip negatives (fit artifacts) and optionally log-transform."""
+    img = np.clip(img, 0, None)
+    return np.log1p(img) if use_log else img
+
+#Per element processing
+def segment_element(img, use_log=False, min_area=1,
+                    low_pct=95.0, high_pct=98.0,
+                    tex_pct=99.0, min_size=3, smooth_sigma=1.0):
+    """
+    Full per-element pipeline. Pure: image in, dict out.
+    This is the unit of parallelism — no globals, no RNG, deterministic.
+
+    Returns {'mask': bool array,
+             'thresholds': {'low', 'high' (hysteresis, feature space),
+                            'tex_seed' (texture percentile value)}}
+    """
+    feat = _to_feat(img, use_log)
+    lo, hi = np.percentile(feat, [low_pct, high_pct])
+    if hi > lo:
+        exist = apply_hysteresis_threshold(feat, lo, hi)
+    else:
+        exist = np.zeros(img.shape, dtype=bool)
+    exist = remove_small_objects(exist, min_area)
+
+    tex = texture_map(img, smooth_sigma)
+    seed_thr = np.percentile(tex, tex_pct)
+    seed = tex > seed_thr
+
+    mask = remove_small_objects(seed & exist, min_size=min_size)
+    return {'mask': mask,
+            'thresholds': {'low': float(lo), 'high': float(hi),
+                           'tex_seed': float(seed_thr)}}
+
 def build_segmented_image(shape, mask):
     """Binary uint8 image from a boolean mask (1 = foreground)."""
     seg = np.zeros(shape, dtype=np.uint8)
     seg[mask] = 1
     return seg
 
-def draw_filtered_labels(labels: np.ndarray, df: pd.DataFrame,
-                         label_col: str = 'label') -> np.ndarray:
-    """
-    Zero out any region in `labels` whose ID is not present in `df`.
-
-    Parameters
-    ----------
-    labels : np.ndarray
-        Integer label image (e.g. from skimage.measure.label).
-    df : pd.DataFrame
-        DataFrame containing a column of label IDs to keep.
-    label_col : str
-        Name of the column in `df` that holds label IDs.
-
-    Returns
-    -------
-    np.ndarray
-        Filtered label image; same shape and dtype as `labels`.
-    """
+def draw_filtered_labels(labels, df, label_col = 'label'):
+    """Zero out label IDs not present in df (survives df filtering)."""
     mask = np.isin(labels, df[label_col])
     filtered = np.zeros_like(labels)
     filtered[mask] = labels[mask]
     return filtered
 
-def compute_region_properties(segmented: np.ndarray, intensity: np.ndarray,
-                               min_area: int = 1,
-                               extra_properties: tuple = ()
-                               ) -> tuple[np.ndarray, pd.DataFrame]:
+def compute_region_properties(segmented, intensity, min_area,
+                               extra_properties=()):
     """
-    Label connected components in `segmented` and compute region properties.
-
-    Parameters
-    ----------
-    segmented : np.ndarray
-        Binary image (0 = background, 1 = foreground).
-    intensity : np.ndarray
-        Intensity image used for mean_intensity measurement.
-    min_area : int
-        Minimum region area to retain in the output dataframe.
-    extra_properties : tuple of str
-        Additional skimage regionprops property names to include.
-
-    Returns
-    -------
-    (label_image, dataframe) : tuple[np.ndarray, pd.DataFrame]
-        label_image has the same shape as `segmented`.
-        dataframe contains at least: label, area, mean_intensity, centroid-0, centroid-1.
+    Connected components + regionprops table.
+    (segmented: binary uint8, 1 = cluster. intensity: raw map —
+    mean_intensity is measured on the ORIGINAL values, not on features.)
     """
     base_props = ('label', 'area', 'mean_intensity', 'centroid')
     all_props = base_props + tuple(
@@ -136,34 +102,72 @@ def compute_region_properties(segmented: np.ndarray, intensity: np.ndarray,
     labels = draw_filtered_labels(labels, df_filtered) if min_area>0 else labels
     return labels, df_filtered
 
-def segment_elements_individually_otsu(processed, elements, classes=3,
-                                        hot_class=None, use_log=False, min_area=1):
+# Main functions
+def segment_elements_clusters(processed, elements, n_jobs=1,
+                              use_log=False, min_area=1,
+                              low_pct=95.0, high_pct=98.0,
+                              tex_pct=99.0, min_size=3, smooth_sigma=1.0,
+                              extra_properties=('eccentricity', 'solidity',
+                                                 'extent')):
     """
-    Multi-Otsu version of segment_elements_individually() — same
-    per-element, independent segmentation, but each element's threshold(s)
-    come from closed-form histogram analysis instead of iterative KMeans.
- 
+    Segment clusters for every element.
+
+    n_jobs : 1 -> sequential loop (always works, easiest to debug).
+             >1 or -1 -> joblib across elements (all cores if -1).
+             Falls back to sequential automatically if joblib is missing.
+
     Returns
     -------
-    label_images : dict {element: 2D int array}
-    segmented    : dict {element: 2D uint8 array}  — binary mask of the hot class
-    thresholds   : dict {element: 1D array}        — cut points used, per element
+    masks      : dict el -> uint8 binary image (1 = cluster)
+    labels     : dict el -> int label image (components after area filter)
+    dataframes : dict el -> regionprops table (one row per cluster)
+    thresholds : dict el -> the actual cut values used (QC record)
     """
-    label_images, segmented, thresholds, dataframes = {}, {}, {}, {}
-    for el in elements:
-        if el not in processed:
-            continue
-        img = processed[el]
-        label_img, mask, th = segment_element_otsu(
-            img, classes=classes, hot_class=hot_class, use_log=use_log
-        )
-        label_images[el] = label_img
-        segmented[el] = build_segmented_image(img.shape, mask)
-        segmented[el], dataframes[el] = compute_region_properties(segmented[el], img, min_area=min_area, extra_properties=['eccentricity', 'solidity', 'extent'])
-        thresholds[el] = th
-    return label_images, segmented, thresholds, dataframes
+    els = [e for e in elements if e in processed]
+    kw = dict(use_log=use_log, min_area=min_area, low_pct=low_pct,
+              high_pct=high_pct, tex_pct=tex_pct, min_size=min_size,
+              smooth_sigma=smooth_sigma)
+
+    if n_jobs != 1 and HAS_JOBLIB:
+        results = Parallel(n_jobs=n_jobs, batch_size='auto')(
+            delayed(segment_element)(processed[e], **kw) for e in els)
+    else:
+        results = [segment_element(processed[e], **kw) for e in els]
+
+    masks, labels, dataframes, thresholds = {}, {}, {}, {}
+    for el, res in zip(els, results):
+        mask = res['mask']
+        binary = np.zeros(mask.shape, dtype=np.uint8)
+        binary[mask] = 1
+        masks[el] = binary
+        labels[el], dataframes[el] = compute_region_properties(
+            binary, processed[el], min_area=min_area,
+            extra_properties=extra_properties)
+        thresholds[el] = res['thresholds']
+    return masks, labels, dataframes, thresholds
 
 
+def segment_samples_parallel(maps_batch, elements, n_jobs=-1, **kw):
+    """
+    Batch version: parallel over (sample, element) tasks — one pool,
+    full core utilisation, results nested as {sample: {element: ...}}.
+    The most efficient granularity for multi-sample batches.
+    """
+    tasks = [(s, e) for s in maps_batch
+             for e in elements if e in maps_batch[s]]
+    if n_jobs != 1 and HAS_JOBLIB:
+        results = Parallel(n_jobs=n_jobs, batch_size='auto')(
+            delayed(segment_element)(maps_batch[s][e], **kw)
+            for s, e in tasks)
+    else:
+        results = [segment_element(maps_batch[s][e], **kw)
+                   for s, e in tasks]
+    return {s: dict(zip([e for s2, e in tasks if s2 == s],
+                        [m for (s2, e), r in zip(tasks, results)
+                         if s2 == s]['mask'] if False else
+                        [r['mask'] for (s2, e), r in zip(tasks, results)
+                         if s2 == s]))
+            for s in maps_batch}
 
 #Morphology analysis
 def analyze_morphology(region_dict, min_cluster_area=5):
