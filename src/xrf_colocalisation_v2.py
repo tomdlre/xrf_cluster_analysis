@@ -38,21 +38,7 @@ def _stack(channels, elements):
         else:
             ch = np.clip(ch, 0, None).astype(np.float64)
         cols.append(ch.ravel())
-    return els, np.stack(cols)
-
-
-def _stack(channels, elements):
-    """(element list, float matrix [n, npix]) — labels/masks binarized."""
-    els = [e for e in elements if e in channels]
-    cols = []
-    for e in els:
-        ch = channels[e]
-        if ch.dtype == bool or np.issubdtype(ch.dtype, np.integer):
-            ch = (ch > 0).astype(np.float64)   # object layer -> area
-        else:
-            ch = np.clip(ch, 0, None).astype(np.float64)
-        cols.append(ch.ravel())
-    return els, np.stack(cols)
+    return np.stack(cols)
 
 
 def pearson_matrix(channels, elements, roi=None):
@@ -62,12 +48,12 @@ def pearson_matrix(channels, elements, roi=None):
     EXCLUDED, not zeroed: zero-filling would add artificial (0,0)
     agreement and inflate the correlation by the ROI silhouette.
     Empty (constant) elements produce a nan row/column."""
-    els, X = _stack(channels, elements)
+    X = _stack(channels, elements)
     if roi is not None:
         X = X[:, roi.ravel() > 0]
     with np.errstate(invalid='ignore', divide='ignore'):
         C = np.corrcoef(X)
-    return els, C
+    return C
 
 
 def spearman_matrix(channels, elements, roi=None):
@@ -75,15 +61,15 @@ def spearman_matrix(channels, elements, roi=None):
     invariant to gamma/log display transforms. Symmetric.
     roi: restrict to these pixels (excluded, not zeroed — see
     pearson_matrix for why zero-filling biases the result)."""
-    els, X = _stack(channels, elements)
+    X = _stack(channels, elements)
     if roi is not None:
         X = X[:, roi.ravel() > 0]
     ok = X.std(axis=1) > 0
-    C = np.full((len(els), len(els)), np.nan)
+    C = np.full((len(elements), len(elements)), np.nan)
     if ok.sum() > 1:
         R = spearmanr(X[ok].T, axis=0).statistic
         C[np.ix_(ok, ok)] = np.atleast_2d(R)
-    return els, C
+    return C
 
 
 def manders_matrix(channels, elements, presence_pct=99.0, roi=None):
@@ -108,8 +94,8 @@ def manders_matrix(channels, elements, presence_pct=99.0, roi=None):
         coverage[el] = fraction of ROI pixels 'present' (sanity flag:
         pairs with both coverages < ~0.3% give noise-level Manders).
     """
-    els, X = _stack(channels, elements)
-    n = len(els)
+    X = _stack(channels, elements)
+    n = len(elements)
     rm = roi.ravel() > 0 if roi is not None else None
 
     presence = []
@@ -130,8 +116,8 @@ def manders_matrix(channels, elements, presence_pct=99.0, roi=None):
                 M[i, j] = X[i][both].sum() / tot_i
     n_roi = int(rm.sum()) if rm is not None else X.shape[1]
     coverage = {e: float(presence[k].sum() / n_roi)
-                for k, e in enumerate(els)}
-    return els, M, coverage
+                for k, e in enumerate(elements)}
+    return M, coverage
 
 
 # ------------------------------------------------------ punctate clusters
@@ -199,6 +185,21 @@ def plot_pair(channels, a, b, log=True, bins=128, ax=None):
     ax.set_xlabel(a); ax.set_ylabel(b)
     ax.set_title(f'{a} vs {b}' + (' (log1p)' if log else ''))
     return fig, ax
+
+def split_matrix(upper, lower):
+    """
+    Combine two symmetric matrices into one: upper triangle from `upper`,
+    mirrored lower triangle from `lower`, diagonal blank.
+    Reading: for pair (i, j), the cell above the diagonal is `upper[i, j]`;
+    the mirrored cell below is `lower` for the SAME pair.
+    """
+    U, L = np.asarray(upper, float), np.asarray(lower, float)
+    M = U.copy()
+    iu = np.triu_indices_from(M, k=1)
+    il = np.tril_indices_from(M, k=-1)
+    M[np.tril_indices_from(M, k=0)] = np.nan      # blank diagonal
+    M[il] = L[il]
+    return M
 
 # ------------------------------------------------------- significance
 def _crop_to_block_multiple(img, block_size):

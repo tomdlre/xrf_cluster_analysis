@@ -102,8 +102,9 @@ def compute_region_properties(segmented, intensity, min_area,
     labels = draw_filtered_labels(labels, df_filtered) if min_area>0 else labels
     return labels, df_filtered
 
+
 # Main functions
-def segment_elements_clusters(processed, elements, n_jobs=1,
+def segment_elements_clusters(maps, elements, n_jobs=1,
                               use_log=False, min_area=1,
                               low_pct=95.0, high_pct=98.0,
                               tex_pct=99.0, min_size=3, smooth_sigma=1.0,
@@ -123,29 +124,29 @@ def segment_elements_clusters(processed, elements, n_jobs=1,
     dataframes : dict el -> regionprops table (one row per cluster)
     thresholds : dict el -> the actual cut values used (QC record)
     """
-    els = [e for e in elements if e in processed]
+    els = [e for e in elements if e in maps]
     kw = dict(use_log=use_log, min_area=min_area, low_pct=low_pct,
               high_pct=high_pct, tex_pct=tex_pct, min_size=min_size,
               smooth_sigma=smooth_sigma)
 
     if n_jobs != 1 and HAS_JOBLIB:
         results = Parallel(n_jobs=n_jobs, batch_size='auto')(
-            delayed(segment_element)(processed[e], **kw) for e in els)
+            delayed(segment_element)(maps[e], **kw) for e in els)
     else:
-        results = [segment_element(processed[e], **kw) for e in els]
+        results = [segment_element(maps[e], **kw) for e in els]
 
     masks, labels, dataframes, thresholds = {}, {}, {}, {}
     for el, res in zip(els, results):
         mask = res['mask']
         binary = np.zeros(mask.shape, dtype=np.uint8)
-        binary[mask] = 1
+        binary[mask] = maps[el][mask]
         masks[el] = binary
+        binary[mask] = 1
         labels[el], dataframes[el] = compute_region_properties(
-            binary, processed[el], min_area=min_area,
+            binary, maps[el], min_area=min_area,
             extra_properties=extra_properties)
         thresholds[el] = res['thresholds']
     return masks, labels, dataframes, thresholds
-
 
 def segment_samples_parallel(maps_batch, elements, n_jobs=-1, **kw):
     """
