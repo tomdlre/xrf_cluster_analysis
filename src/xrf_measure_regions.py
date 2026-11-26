@@ -3,6 +3,39 @@ import pandas as pd
 from skimage import measure
 
 
+def get_region_mapping_pairs(regions, label_mapping):
+    regions_pairs = []
+    for mapping in label_mapping:
+        img = regions == mapping
+        regions_pairs.append((img, label_mapping[mapping]))
+
+    return regions_pairs
+
+def assign_region(df, regions_name_pair, y_col='x', x_col='y',
+                  col_name='region', default='extracellular', position_df = None):
+    df_copy = df.copy()
+    H, W = regions_name_pair[0][0].shape
+    
+    rows = np.round(df[y_col].values).clip(0, H - 1).astype(np.int64)
+    cols = np.round(df[x_col].values).clip(0, W - 1).astype(np.int64)
+    
+    assignment = np.full(len(df), default, dtype=object)        
+    
+    for label_map, name in regions_name_pair:
+        # Only assign where not yet assigned (priority: first match wins)
+        unassigned = (assignment == default)
+        if not unassigned.any():
+            break
+        raw = np.asarray(label_map)[rows[unassigned], cols[unassigned]]
+        matched = raw > 0
+        indices = np.where(unassigned)[0][matched]
+        assignment[indices] = name
+
+    if position_df is not None:
+        df_copy.insert(position_df, col_name, assignment)
+    else:
+        df_copy[col_name] = assignment
+    return df_copy
 
 def compute_region_properties(region_labels, intensity_maps, elements, extra_properties=(), region_type=None):
     """Compute region properties across multiple intensity maps."""
