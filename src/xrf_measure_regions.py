@@ -1,0 +1,121 @@
+import numpy as np
+import pandas as pd
+from skimage import measure
+
+
+
+def compute_region_properties(region_labels, intensity_maps, elements, extra_properties=(), region_type=None):
+    """Compute region properties across multiple intensity maps."""
+    base_props = ('label', 'centroid', 'area')
+    all_props = base_props + tuple(
+        p for p in extra_properties if p not in base_props
+    )
+
+    dfs = []
+    for el in elements:
+        props = measure.regionprops_table(
+            region_labels, intensity_maps[el], properties=('mean_intensity',) + all_props 
+        )
+        df = pd.DataFrame(props)
+        if region_type is not None:
+            df = df.rename(columns={
+                "label": region_type,
+                "centroid-0": "x",
+                "centroid-1": "y",
+                "mean_intensity": f"{el}_avg_intensity"
+            })
+        else:
+            df = df.rename(columns={"centroid-0": "x",
+                                    "centroid-1": "y",
+                                    "mean_intensity": f"{el}_avg_intensity"})
+        dfs.append(df)
+
+    # Merge on label, only pulling in columns not already present
+    merged = dfs[0]
+    for df in dfs[1:]:
+        key = region_type if region_type is not None else "label"
+        new_cols = [c for c in df.columns if c not in merged.columns]
+        merged = merged.merge(df[[key] + new_cols], on=key, how='outer')
+    
+    geom_cols = [key, 'x', 'y', 'area']
+    other_cols = [c for c in merged.columns if c not in geom_cols]
+    merged = merged[geom_cols + other_cols]
+    return merged
+
+
+def measure_cluster_statistics(region_labels, cluster_labels, region_df, intensity_maps, elements):
+    """Add per-region, per-element cluster statistics to the region dataframe."""
+    label_col = region_df.columns[0]
+
+    rows = []
+    for rid in np.unique(region_labels)[1:]:
+        rmask = (region_labels == rid)
+        row = {label_col: int(rid)}
+
+        for el in elements:
+            cl = cluster_labels[el]
+            c_in_r = (cl > 0) & rmask
+
+            if c_in_r.any():
+                unique_cids = set(np.unique(cl[c_in_r]).tolist())
+                n_clusters = len(unique_cids)
+                sizes = [int(np.sum((cl == c) & rmask)) for c in unique_cids]
+                avg_size = float(np.mean(sizes))
+                avg_int = float(np.mean(intensity_maps[el][c_in_r]))
+            else:
+                n_clusters = 0
+                avg_size = np.nan
+                avg_int = np.nan
+
+            row[f"{el}_n_clusters"] = n_clusters
+            row[f"{el}_avg_cluster_size"] = avg_size
+            row[f"{el}_cluster_avg_intensity"] = avg_int
+
+        rows.append(row)
+
+    stats_df = pd.DataFrame(rows)
+    return region_df.merge(stats_df, on=label_col, how="left")
+
+
+def add_column_df(df, column_name, value, position):
+    df.insert(position, column_name, value)
+    return df
+
+def _prefix_columns(df, prefix, key_col):
+    """Rename every column except key_col with a prefix."""
+    return df.rename(
+        columns={c: f"{prefix}_{c}" for c in df.columns if c != key_col}
+    )
+
+def measure_paired_regions(nuclei_labels, membrane_labels, intensity_maps, elements, clusters_labels=None, join='left'):
+    """One row per nucleus/membrane pair with stats from both images.
+
+    Optionally add per-element cluster statistics for each component.
+    """
+    # --- measure basic region props ---
+    nuc_df = compute_region_properties(nuclei_labels, intensity_maps, elements)
+    mem_df = compute_region_properties(membrane_labels, intensity_maps, elements)
+
+    # --- add cluster stats if provided (before prefixing so they get prefixed too) ---
+    if clusters_labels is not None:
+        nuc_df = measure_cluster_statistics(
+            nuclei_labels, clusters_labels, nuc_df, intensity_maps, elements
+        )
+        mem_df = measure_cluster_statistics(
+            membrane_labels, clusters_labels, mem_df, intensity_maps, elements
+        )
+
+    key_col = 'label'
+    nuc_df = _prefix_columns(nuc_df, prefix='nucleus',  key_col=key_col)
+    mem_df = _prefix_columns(mem_df, prefix='membrane', key_col=key_col)
+
+    merged = nuc_df.merge(mem_df, on=key_col, how=join)
+
+    # Flag missing components when the join is not inner
+    if join == 'left':
+        merged['has_membrane'] = merged['membrane_area'].notna()
+    elif join == 'outer':
+        merged['has_nucleus']  = merged['nucleus_area'].notna()
+        merged['has_membrane'] = merged['membrane_area'].notna()
+
+    return merged
