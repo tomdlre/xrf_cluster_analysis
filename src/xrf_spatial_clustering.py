@@ -180,7 +180,7 @@ def analyze_morphology(region_dict, min_cluster_area=5):
     
     for element, df in region_dict.items():
         # Filter out tiny noise for consistency (min_area = 10)
-        df_filtered = df[df['area'] >= min_cluster_area].copy()
+        df_filtered = df[df['area'] > min_cluster_area].copy()
         df_filtered['Element'] = element
         all_data.append(df_filtered)
 

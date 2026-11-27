@@ -143,6 +143,8 @@ def measure_paired_regions(nuclei_labels, membrane_labels, intensity_maps, eleme
     mem_df = _prefix_columns(mem_df, prefix='membrane', key_col=key_col)
 
     merged = nuc_df.merge(mem_df, on=key_col, how=join)
+    merged = merged.rename(columns={'nucleus_x': 'x', 'nucleus_y': 'y'})
+    merged = merged.drop(columns=['membrane_x', 'membrane_y'])
 
     # Flag missing components when the join is not inner
     if join == 'left':
