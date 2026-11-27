@@ -351,27 +351,3 @@ def mantel_p(mat_a, mat_b, n_perm=1000, seed=0):
             count += 1
     return obs, (count + 1) / (n_perm + 1)
 
-
-# ------------------------------------------------------------ usage
-if __name__ == '__main__':
-    # Independent measures — call whichever you want:
-    #
-    # els, pear  = pearson_matrix(maps, kept_elements)
-    # _,   spear = spearman_matrix(maps, kept_elements)
-    # els, M1, M2, cov = manders_matrix(maps, kept_elements, presence_pct=99)
-    #
-    # Same functions on cluster/segmentation masks:
-    # masks = {el: labels[el] > 0 for el in kept_elements}
-    # els, M1, M2, cov = manders_matrix(masks, kept_elements)
-    #
-    # Plots: annotated heatmaps for the overview, scatter for one pair.
-    # fig, ax = plot_heatmap(spear, els, 'Spearman', diverging=True)
-    # fig, ax = plot_heatmap(M1, els, 'M1 (row in col)', diverging=False)
-    # fig, ax = plot_pair(maps, 'Fe', 'Zn')
-    #
-    # Batch:
-    # mats = {s: spearman_matrix(maps_batch[s], kept_elements)[1]
-    #         for s in maps_batch}
-    # samples, S = batch_similarity(mats, remove_mean=True)
-    # sim, p = mantel_p(mats['ctrl1'], mats['treated1'])
-    print(__doc__)
