@@ -2,9 +2,9 @@
 colocal.py — colocalization/correlation for XRF element maps.
 
 One function per measure, all with the same calling convention:
-    pearson_matrix(channels, elements)     -> (els, matrix)
-    spearman_matrix(channels, elements)    -> (els, matrix)
-    manders_matrix(channels, elements, presence_pct) -> (els, M1, M2, coverage)
+    pearson_matrix(channels, elements)     -> (matrix)
+    spearman_matrix(channels, elements)    -> (matrix)
+    manders_matrix(channels, elements, presence_pct) -> (M1, M2, coverage)
     object_colocalization(points_a, points_b, r_max) -> dict
 
 `channels` = dict el -> 2D array. Raw float maps use intensities;

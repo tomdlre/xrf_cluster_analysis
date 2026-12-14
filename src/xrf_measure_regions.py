@@ -81,7 +81,7 @@ def measure_cluster_statistics(region_labels, cluster_labels, region_df, intensi
     label_col = region_df.columns[0]
 
     rows = []
-    for rid in np.unique(region_labels)[1:]:
+    for rid in np.unique(region_labels)[0:]:
         rmask = (region_labels == rid)
         row = {label_col: int(rid)}
 
@@ -120,7 +120,7 @@ def _prefix_columns(df, prefix, key_col):
         columns={c: f"{prefix}_{c}" for c in df.columns if c != key_col}
     )
 
-def measure_paired_regions(nuclei_labels, membrane_labels, intensity_maps, elements, clusters_labels=None, join='left'):
+def measure_paired_regions(nuclei_labels, membrane_labels, intensity_maps, elements, clusters_labels=None, cluster_elements=None, join='left'):
     """One row per nucleus/membrane pair with stats from both images.
 
     Optionally add per-element cluster statistics for each component.
@@ -131,11 +131,13 @@ def measure_paired_regions(nuclei_labels, membrane_labels, intensity_maps, eleme
 
     # --- add cluster stats if provided (before prefixing so they get prefixed too) ---
     if clusters_labels is not None:
+        if cluster_elements is None:
+            cluster_elements = elements
         nuc_df = measure_cluster_statistics(
-            nuclei_labels, clusters_labels, nuc_df, intensity_maps, elements
+            nuclei_labels, clusters_labels, nuc_df, intensity_maps, cluster_elements
         )
         mem_df = measure_cluster_statistics(
-            membrane_labels, clusters_labels, mem_df, intensity_maps, elements
+            membrane_labels, clusters_labels, mem_df, intensity_maps, cluster_elements
         )
 
     key_col = 'label'
