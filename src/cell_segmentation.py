@@ -78,6 +78,7 @@ def segment_nuclei(img, flow_threshold=0.7, model_path = None, gpu=False):
     labels_nuclei, flows, styles = model.eval(img, flow_threshold=flow_threshold)
     return labels_nuclei
 
+
 def create_membrane_nuclei(labels_nuclei, expansion_size = 5, return_expanded = True):
     """Dilate nuclei by expansion_size px; the new ring is the membrane mask."""
     expanded_labels = expand_labels(labels_nuclei, distance=expansion_size)
@@ -87,7 +88,7 @@ def create_membrane_nuclei(labels_nuclei, expansion_size = 5, return_expanded = 
     else:
         return membrane_labels
 
-#Analysis
+
 def assign_cell_type(nuclei_df, cell_type_labels, label_map=None, centroid_col_y='x',
                     centroid_col_x='y'):
     """Map each nucleus's centroid onto cell_type_labels; add a 'Cell Type' column.
