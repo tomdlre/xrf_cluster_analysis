@@ -1,3 +1,5 @@
+"""Preprocessing and loading of XRF images."""
+
 import os
 import glob
 import re

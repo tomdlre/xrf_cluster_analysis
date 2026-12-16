@@ -1,8 +1,10 @@
+"""Segmentation and morphology analysis of XRF images clusters (small ones)."""
+
 import numpy as np
 import pandas as pd
 import seaborn as sns
 import matplotlib.pyplot as plt
-from skimage import filters, measure
+from skimage import measure
 from scipy.ndimage import median_filter, gaussian_filter
 from skimage.filters import apply_hysteresis_threshold
 from skimage.morphology import remove_small_objects
@@ -15,16 +17,14 @@ except ImportError:
     HAS_JOBLIB = False
 
 
-#Texture maps
 def texture_map(img, smooth_sigma=1.0, level_floor=None):
     """
-    Relative-contrast map: |smoothed - med5| / local level.
+    Relative-contrast map: |smoothed - local median| / local level.
 
-    Cluster on quiet background  -> high (compact outlier, small level)
-    Grainy accumulation patch     -> suppressed (large local level)
-    Pixel noise                   -> reduced by smooth_sigma; the level
-                                    floor stops the quantization explosion
-                                    on dim maps (division by ~rounding step).
+    High values mark compact outliers (small features on quiet background);
+    grainy accumulation patches are suppressed by the large local level;
+    pixel noise is reduced by smooth_sigma, and the level floor prevents
+    quantization explosion on dim maps (division by ~rounding step).
     """
     img = np.clip(img, 0, None).astype(np.float64)
     sm = gaussian_filter(img, smooth_sigma) if smooth_sigma else img
@@ -41,18 +41,10 @@ def _to_feat(img, use_log):
     img = np.clip(img, 0, None)
     return np.log1p(img) if use_log else img
 
-#Per element processing
 def segment_element(img, use_log=False, min_area=1,
                     low_pct=95.0, high_pct=98.0,
                     tex_pct=99.0, min_size=3, smooth_sigma=1.0):
-    """
-    Full per-element pipeline. Pure: image in, dict out.
-    This is the unit of parallelism — no globals, no RNG, deterministic.
-
-    Returns {'mask': bool array,
-             'thresholds': {'low', 'high' (hysteresis, feature space),
-                            'tex_seed' (texture percentile value)}}
-    """
+    """Segment clusters in one element map."""
     feat = _to_feat(img, use_log)
     lo, hi = np.percentile(feat, [low_pct, high_pct])
     if hi > lo:
@@ -70,26 +62,16 @@ def segment_element(img, use_log=False, min_area=1,
             'thresholds': {'low': float(lo), 'high': float(hi),
                            'tex_seed': float(seed_thr)}}
 
-def build_segmented_image(shape, mask):
-    """Binary uint8 image from a boolean mask (1 = foreground)."""
-    seg = np.zeros(shape, dtype=np.uint8)
-    seg[mask] = 1
-    return seg
-
-def draw_filtered_labels(labels, df, label_col = 'label'):
-    """Zero out label IDs not present in df (survives df filtering)."""
+def _draw_filtered_labels(labels, df, label_col = 'label'):
+    """Zero out label IDs not present in df."""
     mask = np.isin(labels, df[label_col])
     filtered = np.zeros_like(labels)
     filtered[mask] = labels[mask]
     return filtered
 
-def compute_region_properties(segmented, intensity, min_area,
+def _compute_region_properties(segmented, intensity, min_area,
                                extra_properties=()):
-    """
-    Connected components + regionprops table.
-    (segmented: binary uint8, 1 = cluster. intensity: raw map —
-    mean_intensity is measured on the ORIGINAL values, not on features.)
-    """
+    """Label connected components and build a regionprops table. Intensity stats are measured on the original image."""
     base_props = ('label', 'area', 'mean_intensity', 'centroid')
     all_props = base_props + tuple(
         p for p in extra_properties if p not in base_props
@@ -99,31 +81,16 @@ def compute_region_properties(segmented, intensity, min_area,
     props = measure.regionprops_table(labels, intensity, properties=all_props)
     df = pd.DataFrame(props)
     df_filtered = df[df['area'] > min_area].reset_index(drop=True)
-    labels = draw_filtered_labels(labels, df_filtered) if min_area>0 else labels
+    labels = _draw_filtered_labels(labels, df_filtered) if min_area>0 else labels
     return labels, df_filtered
 
-
-# Main functions
-def segment_elements_clusters(maps, elements, n_jobs=1,
+def segment_sample_clusters(maps, elements, n_jobs=1,
                               use_log=False, min_area=1,
                               low_pct=95.0, high_pct=98.0,
                               tex_pct=99.0, min_size=3, smooth_sigma=1.0,
                               extra_properties=('eccentricity', 'solidity',
                                                  'extent')):
-    """
-    Segment clusters for every element.
-
-    n_jobs : 1 -> sequential loop (always works, easiest to debug).
-             >1 or -1 -> joblib across elements (all cores if -1).
-             Falls back to sequential automatically if joblib is missing.
-
-    Returns
-    -------
-    masks      : dict el -> uint8 binary image (1 = cluster)
-    labels     : dict el -> int label image (components after area filter)
-    dataframes : dict el -> regionprops table (one row per cluster)
-    thresholds : dict el -> the actual cut values used (QC record)
-    """
+    """Segment clusters for every element in a sample."""
     els = [e for e in elements if e in maps]
     kw = dict(use_log=use_log, min_area=min_area, low_pct=low_pct,
               high_pct=high_pct, tex_pct=tex_pct, min_size=min_size,
@@ -135,25 +102,28 @@ def segment_elements_clusters(maps, elements, n_jobs=1,
     else:
         results = [segment_element(maps[e], **kw) for e in els]
 
-    masks, labels, dataframes, thresholds = {}, {}, {}, {}
+    masks, labels, thresholds = {}, {}, {}
+    rows = []
     for el, res in zip(els, results):
         mask = res['mask']
+        intensity_masked = np.zeros(mask.shape, dtype=np.uint8)
+        intensity_masked[mask] = maps[el][mask]
+        masks[el] = intensity_masked
+
         binary = np.zeros(mask.shape, dtype=np.uint8)
-        binary[mask] = maps[el][mask]
-        masks[el] = binary
         binary[mask] = 1
-        labels[el], dataframes[el] = compute_region_properties(
+        labels[el], df = _compute_region_properties(
             binary, maps[el], min_area=min_area,
             extra_properties=extra_properties)
+        df['Element'] = el
+        rows.append(df)
         thresholds[el] = res['thresholds']
-    return masks, labels, dataframes, thresholds
 
-def segment_samples_parallel(maps_batch, elements, n_jobs=-1, **kw):
-    """
-    Batch version: parallel over (sample, element) tasks — one pool,
-    full core utilisation, results nested as {sample: {element: ...}}.
-    The most efficient granularity for multi-sample batches.
-    """
+    regions = pd.concat(rows, ignore_index=True) if rows else pd.DataFrame()
+    return masks, labels, regions, thresholds
+
+def segment_sample_batch(maps_batch, elements, n_jobs=-1, **kw):
+    """Segment clusters across multiple samples."""
     tasks = [(s, e) for s in maps_batch
              for e in elements if e in maps_batch[s]]
     if n_jobs != 1 and HAS_JOBLIB:
@@ -163,33 +133,13 @@ def segment_samples_parallel(maps_batch, elements, n_jobs=-1, **kw):
     else:
         results = [segment_element(maps_batch[s][e], **kw)
                    for s, e in tasks]
-    return {s: dict(zip([e for s2, e in tasks if s2 == s],
-                        [m for (s2, e), r in zip(tasks, results)
-                         if s2 == s]['mask'] if False else
-                        [r['mask'] for (s2, e), r in zip(tasks, results)
-                         if s2 == s]))
+    return {s: {e: r['mask'] for (s2, e), r in zip(tasks, results) if s2 == s}
             for s in maps_batch}
 
-#Morphology analysis
-def analyze_morphology(region_dict, min_cluster_area=5):
-    """
-    Extracts and plots comprehensive shape characteristics for all elements.
-    Includes Area, Intensity, Eccentricity, Solidity, and Extent.
-    """
-    all_data = []
-    
-    for element, df in region_dict.items():
-        # Filter out tiny noise for consistency (min_area = 10)
-        df_filtered = df[df['area'] > min_cluster_area].copy()
-        df_filtered['Element'] = element
-        all_data.append(df_filtered)
-
-    # Combine into one large DataFrame
-    full_df = pd.concat(all_data, ignore_index=True)
-    return full_df
-
-def plot_morphology_data(full_df):
-    # --- Plot 1: Size vs. Intensity (The "Concentration" Plot) ---
+def plot_morphology_overviews(full_df):
+    """Scatter plots of area, intensity, eccentricity, solidity, extent per element.
+    Also prints a per-element summary table and returns it."""
+    # Size vs. Intensity
     plt.figure(figsize=(10, 6))
     sns.scatterplot(data=full_df, x='mean_intensity', y='area', 
                      hue='Element', style='Element', s=40, alpha=0.7)
@@ -201,10 +151,7 @@ def plot_morphology_data(full_df):
     plt.tight_layout()
     plt.show()
 
-    # --- Plot 2: Solidity vs. Eccentricity (The "Texture" Plot) ---
-    # This is the most important plot for your paper.
-    # Low Eccentricity + High Solidity = Compact Granules (e.g. Sulfides)
-    # High Eccentricity + Low Solidity = Veins or Cracks
+    # Solidity vs. Eccentricity (texture profile)
     if 'eccentricity' in full_df.columns and 'solidity' in full_df.columns:
         plt.figure(figsize=(10, 6))
         sns.scatterplot(data=full_df, x='eccentricity', y='solidity', 
@@ -224,7 +171,7 @@ def plot_morphology_data(full_df):
     else:
         print("Warning: 'eccentricity' or 'solidity' missing from data.")
 
-    # --- Plot 3: Extent vs. Area (The "Complexity" Plot) ---
+    # Extent vs. Area (complexity profile)
     if 'extent' in full_df.columns:
         plt.figure(figsize=(10, 6))
         sns.scatterplot(data=full_df, x='area', y='extent', 
@@ -237,7 +184,7 @@ def plot_morphology_data(full_df):
         plt.tight_layout()
         plt.show()
 
-    # --- Summary Table ---
+    # Summary table
     summary = full_df.groupby('Element').agg({
         'area': ['mean', 'std'],
         'mean_intensity': ['mean', 'std'],
@@ -251,12 +198,8 @@ def plot_morphology_data(full_df):
     return summary
 
 def plot_morphology_fingerprint(full_df):
-    """
-    Collapse every element's regions into ONE averaged "fingerprint" point
-    per element (removes the hairball, shows the archetypes).
-    Takes the already-filtered full_df from analyze_morphology() directly,
-    rather than re-filtering region_dict from scratch.
-    """
+    """Averaged per-element fingerprint: one point per element in texture and
+    intensity/size quadrants (removes the hairball, shows archetypes)"""
     df_summary = full_df.groupby('Element').agg(
         Mean_Solidity=('solidity', 'mean'),
         Mean_Eccentricity=('eccentricity', 'mean'),
@@ -264,7 +207,7 @@ def plot_morphology_fingerprint(full_df):
         Mean_Intensity=('mean_intensity', 'mean'),
     ).reset_index()
  
-    # --- Plot 1: Texture quadrant ---
+    # Texture quadrant
     plt.figure(figsize=(8, 8))
     sns.scatterplot(data=df_summary, x='Mean_Eccentricity', y='Mean_Solidity',
                      hue='Element', s=100, style='Element', palette='viridis', alpha=0.8)
@@ -278,7 +221,7 @@ def plot_morphology_fingerprint(full_df):
     plt.tight_layout()
     plt.show()
 
-# --- Plot 2: Intensity/Size quadrant ---
+    # Intensity/Size quadrant
     plt.figure(figsize=(8, 8))
     sns.scatterplot(data=df_summary, x='Mean_Area', y='Mean_Intensity',
                      hue='Element', s=100, style='Element', palette='viridis', alpha=0.8)
@@ -291,25 +234,10 @@ def plot_morphology_fingerprint(full_df):
     plt.grid(True, alpha=0.3)
     plt.tight_layout()
     plt.show()    
- 
-    # --- Plot 2: Comparative bar chart ---
-    #df_summary.set_index('Element')[['Mean_Area']].plot(kind='bar', figsize=(12, 6), color='teal')
-    #plt.title("Average Size & Concentration per Element", fontsize=14)
-    #plt.ylabel("Value")
-    #plt.xticks(rotation=45)
-    #plt.tight_layout()
-    #plt.show()
- 
     return df_summary
- 
- 
-def morphology_significance_test(full_df, feature='area'):
-    """
-    Kruskal-Wallis test: are `feature` distributions significantly
-    different across elements, or could the visual "fingerprint"
-    differences plausibly be noise? (Kruskal-Wallis rather than ANOVA
-    since area/eccentricity distributions are typically not normal.)
-    """
+
+def test_morphology_significance(full_df, feature='area'):
+    """Kruskal-Wallis test on a morphology feature across elements (non-parametric, handles skewed distributions)."""
     groups = [g[feature].values for _, g in full_df.groupby('Element') if len(g) >= 2]
     if len(groups) < 2:
         print(f"Not enough elements with >=2 regions to test '{feature}'.")

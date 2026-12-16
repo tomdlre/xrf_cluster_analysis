@@ -14,10 +14,9 @@ DEFAULT_MODEL_DIR = _MODULE_DIR / "models"
 DEFAULT_MODEL_PATH = str(DEFAULT_MODEL_DIR / DEFAULT_MODEL_NAME)
 
 
-#Training cellpose 3.1
 def train_cellpose(raw_img_dir, annotation_dir, n_test = 15, epochs=250, learn_rate=1e-4, 
                    batch_size=8, model_name=DEFAULT_MODEL_NAME, save_path=None):
-    """Train a custom cyto3 nuclei model from raw images + same-named label masks."""
+    """Train a custom cyto3 nuclei model from raw images + same-named label masks. (Cellpose 3.1)"""
     io.logger_setup()
     img_dir = Path(raw_img_dir)
     lbl_dir = Path(annotation_dir)
@@ -64,7 +63,6 @@ def train_cellpose(raw_img_dir, annotation_dir, n_test = 15, epochs=250, learn_r
         save_path=save_path,
     )
 
-
 def segment_nuclei(img, flow_threshold=0.7, model_path = None, gpu=False):
     """Segment nuclei; uses local models/xrf_nuclei if present, else cyto3."""
     if model_path is None:
@@ -78,7 +76,6 @@ def segment_nuclei(img, flow_threshold=0.7, model_path = None, gpu=False):
     labels_nuclei, flows, styles = model.eval(img, flow_threshold=flow_threshold)
     return labels_nuclei
 
-
 def create_membrane_nuclei(labels_nuclei, expansion_size = 5, return_expanded = True):
     """Dilate nuclei by expansion_size px; the new ring is the membrane mask."""
     expanded_labels = expand_labels(labels_nuclei, distance=expansion_size)
@@ -87,7 +84,6 @@ def create_membrane_nuclei(labels_nuclei, expansion_size = 5, return_expanded = 
         return expanded_labels, membrane_labels
     else:
         return membrane_labels
-
 
 def assign_cell_type(nuclei_df, cell_type_labels, label_map=None, centroid_col_y='x',
                     centroid_col_x='y'):

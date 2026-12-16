@@ -1,4 +1,4 @@
-"""Colocalization / correlation measures for XRF element maps."""
+"""Colocalization / correlation measures for XRF images."""
 
 import numpy as np
 import pandas as pd
@@ -7,7 +7,6 @@ from scipy.stats import spearmanr
 from scipy.spatial import KDTree
 
 
-# ------------------------------------------------------------ Image correlation
 def _stack(channels, elements):
     """Flatten channels to a float matrix; integer/bool maps become binary area masks."""
     els = [e for e in elements if e in channels]
@@ -21,7 +20,6 @@ def _stack(channels, elements):
         cols.append(ch.ravel())
     return np.stack(cols)
 
-
 def pearson_matrix(channels, elements, roi=None):
     """Pairwise Pearson r. roi pixels are excluded (not zeroed). Constant channels give nan."""
     X = _stack(channels, elements)
@@ -30,7 +28,6 @@ def pearson_matrix(channels, elements, roi=None):
     with np.errstate(invalid='ignore', divide='ignore'):
         C = np.corrcoef(X)
     return C
-
 
 def spearman_matrix(channels, elements, roi=None):
     """Pairwise Spearman rho. Invariant to monotone transforms. roi excluded, not zeroed."""
@@ -43,7 +40,6 @@ def spearman_matrix(channels, elements, roi=None):
         R = spearmanr(X[ok].T, axis=0).statistic
         C[np.ix_(ok, ok)] = np.atleast_2d(R)
     return C
-
 
 def manders_matrix(channels, elements, presence_pct=99.0, roi=None):
     """Fraction of each element's signal mass where another is present.
@@ -75,8 +71,6 @@ def manders_matrix(channels, elements, presence_pct=99.0, roi=None):
                 for k, e in enumerate(elements)}
     return M, coverage
 
-
-# ------------------------------------------------------ punctate clusters
 def object_colocalization(points_a, points_b, r_max=3.0):
     """Coincidence fractions between two point sets within r_max pixels."""
     a, b = np.asarray(points_a, float), np.asarray(points_b, float)
@@ -92,7 +86,6 @@ def object_colocalization(points_a, points_b, r_max=3.0):
             'median_dist': float(np.median(np.concatenate([da, db])))}
 
 
-# ------------------------------------------------------------- plots
 def plot_heatmap(mat, elements, title='', diverging=True,
                  vmin=None, vmax=None, fmt='{:.2f}', ax=None):
     """Element x element heatmap with values printed in each cell."""
@@ -145,7 +138,6 @@ def split_matrix(upper, lower):
     M[il] = L[il]
     return M
 
-# ------------------------------------------------------- significance
 def _crop_to_block_multiple(img, block_size):
     """Crop to a multiple of block_size (no zero-padding)."""
     h, w = img.shape
@@ -164,7 +156,6 @@ def _block_shuffle(img, block_size, rng):
     return (blocks[perm].reshape(nbh, nbw, block_size, block_size)
                         .transpose(0, 2, 1, 3)
                         .reshape(h, w))
-
 
 def costes_p(map_a, map_b, block_size=8, iterations=500, seed=0):
     """Block-shuffle randomization test for Pearson r (Costes et al. 2004).
@@ -188,8 +179,6 @@ def costes_p(map_a, map_b, block_size=8, iterations=500, seed=0):
     p = (np.sum(null >= real_r) + 1) / (iterations + 1)
     return real_r, p, null
 
-
-# ------------------------------------------------------------ selection
 def pairs_above(elements, corr, threshold=0.25):
     """DataFrame of pairs with |r| >= threshold, sorted by |r|."""
     rows = []
@@ -216,20 +205,16 @@ def lone_elements(elements, corr, threshold=0.25):
          else lone).append(el)
     return lone, connected
 
-
-# ------------------------------------------------------------ batch
 def _triu_vec(mat):
     """Upper triangle (k=1): matrix is symmetric, diagonal trivial."""
     m = np.asarray(mat, float)
     return m[np.triu_indices(m.shape[0], k=1)]
-
 
 def _pair_corr(u, v):
     m = np.isfinite(u) & np.isfinite(v)
     if m.sum() > 2 and u[m].std() > 0 and v[m].std() > 0:
         return np.corrcoef(u[m], v[m])[0, 1]
     return np.nan
-
 
 def batch_similarity(sample_mats, remove_mean=True):
     """Pairwise similarity of correlation-structure vectors across samples."""
@@ -240,7 +225,6 @@ def batch_similarity(sample_mats, remove_mean=True):
     S = np.array([[_pair_corr(V[i], V[j]) for j in range(len(V))]
                   for i in range(len(V))])
     return samples, S
-
 
 def mantel_p(mat_a, mat_b, n_perm=1000, seed=0):
     """Permutation test for similarity between two correlation matrices."""
