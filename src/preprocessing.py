@@ -23,46 +23,24 @@ def load_element_maps(sample_path, elements):
     return maps
 
 def smooth(img, sigma=1.0):
-    """Gaussian smoothing to reduce shot-noise, as in your current code."""
+    """Gaussian smoothing to reduce shot noise."""
     return ndimage.gaussian_filter(img, sigma=sigma)
 
 def remove_spatial_background(img, radius=25):
-    """
-    Remove slow spatial background trends (stage drift, substrate
-    fluorescence) using a white top-hat filter — the image-domain analogue
-    of baseline/background subtraction. `radius` should be bigger than your
-    largest real feature of interest but smaller than the whole image.
-    """
+    """Remove slow spatial background trends via white top-hat filter."""
     return white_tophat(img, disk(radius))
 
 def normalize_robust(img, low_pct=65, high_pct=99.9, clip=True):
-    """
-    NOTE: kept for backward compatibility / cases where you genuinely need
-    data in [0, 1] (e.g. feeding into an algorithm that assumes that range).
-    Be aware this PERMANENTLY clips outliers — on skewed XRF intensity
-    distributions (mostly low background + a few real hotspots), the 99th
-    percentile often sits below your true peaks, so both moderate pixels
-    and real hotspots get clamped to the same value of 1.0, and contrast
-    between them is destroyed. For display purposes, prefer
-    percentile_contrast_limits() below instead, which doesn't touch the data.
-    """
+    """Percentile-normalise to [0, 1]. Clips outliers — use for display or
+    when a downstream algorithm requires bounded input."""
     lo, hi = np.percentile(img, [low_pct, high_pct])
     hi = max(hi, lo + 1e-9)
     out = (img - lo) / (hi - lo)
     return np.clip(out, 0, 1) if clip else out
 
-
-def preprocess_stack(maps, elements, sigma=1, bg_radius=25, normalize=False):
-    """Run smoothing -> background removal -> normalization for each element."""
-    processed = {}
-    for el in elements:
-        if el not in maps:
-            continue
-        img = maps[el]
-        #img = smooth(img, sigma)
-        #img = remove_spatial_background(img, radius=bg_radius)
-        if normalize:
-            img = normalize_robust(img)
-        processed[el] = img
-
-    return processed
+def log_transform(img):
+    """ImageJ-style log: log(1+x) normalised to [0, 1] by the image max."""
+    max_val = img.max()
+    if max_val <= 0:
+        return np.zeros_like(img)
+    return np.log1p(img) / np.log1p(max_val)
