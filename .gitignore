@@ -1,6 +1,5 @@
 *.pth
 /docs/
-/data/
 /models/
 /results/
 /src/__pycache__/
