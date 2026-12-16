@@ -1,9 +1,11 @@
+"""Measure properties (element intensity, clusters number, size...) of the different XRF images within ROIs."""
 import numpy as np
 import pandas as pd
 from skimage import measure
 
 
 def get_region_mapping_pairs(regions, label_mapping):
+    """Convert a labelled region image + {label_id: name} dict into (mask, name) pairs."""
     regions_pairs = []
     for mapping in label_mapping:
         img = regions == mapping
@@ -13,6 +15,7 @@ def get_region_mapping_pairs(regions, label_mapping):
 
 def assign_region(df, regions_name_pair, y_col='x', x_col='y',
                   col_name='region', default='extracellular', position_df = None):
+    """Assign a region name to each cluster in the dataframe based on its (row, col) position."""
     df_copy = df.copy()
     H, W = regions_name_pair[0][0].shape
     
@@ -37,8 +40,8 @@ def assign_region(df, regions_name_pair, y_col='x', x_col='y',
         df_copy[col_name] = assignment
     return df_copy
 
-def compute_region_properties(region_labels, intensity_maps, elements, extra_properties=(), region_type=None):
-    """Compute region properties across multiple intensity maps."""
+def measure_region_properties(region_labels, intensity_maps, elements, extra_properties=(), region_type=None):
+    """Measure the region properties across multiple intensity maps."""
     base_props = ('label', 'centroid', 'area')
     all_props = base_props + tuple(
         p for p in extra_properties if p not in base_props
@@ -111,6 +114,7 @@ def measure_cluster_statistics(region_labels, cluster_labels, region_df, intensi
 
 
 def add_column_df(df, column_name, value, position):
+    """Just add a column at the designated position."""
     df.insert(position, column_name, value)
     return df
 
@@ -121,13 +125,10 @@ def _prefix_columns(df, prefix, key_col):
     )
 
 def measure_paired_regions(nuclei_labels, membrane_labels, intensity_maps, elements, clusters_labels=None, cluster_elements=None, join='left'):
-    """One row per nucleus/membrane pair with stats from both images.
-
-    Optionally add per-element cluster statistics for each component.
-    """
+    """Build one row per nucleus-membrane pair with properties from both images."""
     # --- measure basic region props ---
-    nuc_df = compute_region_properties(nuclei_labels, intensity_maps, elements)
-    mem_df = compute_region_properties(membrane_labels, intensity_maps, elements)
+    nuc_df = measure_region_properties(nuclei_labels, intensity_maps, elements)
+    mem_df = measure_region_properties(membrane_labels, intensity_maps, elements)
 
     # --- add cluster stats if provided (before prefixing so they get prefixed too) ---
     if clusters_labels is not None:
@@ -148,7 +149,6 @@ def measure_paired_regions(nuclei_labels, membrane_labels, intensity_maps, eleme
     merged = merged.rename(columns={'nucleus_x': 'x', 'nucleus_y': 'y'})
     merged = merged.drop(columns=['membrane_x', 'membrane_y'])
 
-    # Flag missing components when the join is not inner
     if join == 'left':
         merged['has_membrane'] = merged['membrane_area'].notna()
     elif join == 'outer':
