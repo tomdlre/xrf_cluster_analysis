@@ -1,4 +1,4 @@
-# XRF Cluster Analysis
+# XRF Image Analysis
 
 A Python pipeline for analysing **X-ray fluorescence (XRF) elemental imaging** of biological samples. It loads per-element intensity maps, cleans them, measures element colocalisation, spatially clusters co-localised elemental signatures, segments nuclei with CellPose, and computes region / cluster statistics.
 
