@@ -1,34 +1,15 @@
-"""
-colocal.py — colocalization/correlation for XRF element maps.
-
-One function per measure, all with the same calling convention:
-    pearson_matrix(channels, elements)     -> (matrix)
-    spearman_matrix(channels, elements)    -> (matrix)
-    manders_matrix(channels, elements, presence_pct) -> (M1, M2, coverage)
-    object_colocalization(points_a, points_b, r_max) -> dict
-
-`channels` = dict el -> 2D array. Raw float maps use intensities;
-bool masks / int label images are binarized (>0) and treated as areas.
-So the SAME functions work on raw maps and on cluster/segmentation masks.
-
-Batch / conditions:
-    batch_similarity(sample_mats)   sample -> matrix  => sample x sample similarity
-    mantel_p(mat_a, mat_b)          significance for one structure comparison
-"""
+"""Colocalization / correlation measures for XRF element maps."""
 
 import numpy as np
 import pandas as pd
+import matplotlib.pyplot as plt
 from scipy.stats import spearmanr
 from scipy.spatial import KDTree
 
-__all__ = ['pearson_matrix', 'spearman_matrix', 'manders_matrix',
-           'object_colocalization', 'plot_heatmap', 'plot_pair',
-           'batch_similarity', 'mantel_p']
 
-
-# ------------------------------------------------------------ one measure
+# ------------------------------------------------------------ Image correlation
 def _stack(channels, elements):
-    """(element list, float matrix [n, npix]) — labels/masks binarized."""
+    """Flatten channels to a float matrix; integer/bool maps become binary area masks."""
     els = [e for e in elements if e in channels]
     cols = []
     for e in els:
@@ -42,12 +23,7 @@ def _stack(channels, elements):
 
 
 def pearson_matrix(channels, elements, roi=None):
-    """Pearson: do intensities co-vary LINEARLY?
-    Bright-pixel-sensitive; symmetric; no thresholds.
-    roi: restrict to these pixels (mask/labels > 0) — outside pixels are
-    EXCLUDED, not zeroed: zero-filling would add artificial (0,0)
-    agreement and inflate the correlation by the ROI silhouette.
-    Empty (constant) elements produce a nan row/column."""
+    """Pairwise Pearson r. roi pixels are excluded (not zeroed). Constant channels give nan."""
     X = _stack(channels, elements)
     if roi is not None:
         X = X[:, roi.ravel() > 0]
@@ -57,10 +33,7 @@ def pearson_matrix(channels, elements, roi=None):
 
 
 def spearman_matrix(channels, elements, roi=None):
-    """Spearman: do the RANKS co-vary? Monotone, outlier-immune,
-    invariant to gamma/log display transforms. Symmetric.
-    roi: restrict to these pixels (excluded, not zeroed — see
-    pearson_matrix for why zero-filling biases the result)."""
+    """Pairwise Spearman rho. Invariant to monotone transforms. roi excluded, not zeroed."""
     X = _stack(channels, elements)
     if roi is not None:
         X = X[:, roi.ravel() > 0]
@@ -73,27 +46,10 @@ def spearman_matrix(channels, elements, roi=None):
 
 
 def manders_matrix(channels, elements, presence_pct=99.0, roi=None):
-    """
-    Manders: what fraction of A's signal lives where B is PRESENT?
+    """Fraction of each element's signal mass where another is present.
 
-    'Present' for raw maps = this element's own brightest
-    (100 - presence_pct)% of pixels (per-element relative: same meaning
-    for every element). presence_pct ignored for masks/labels:
-    the mask itself is presence.
-
-    roi: restrict everything (presence percentiles AND signal sums) to
-    these pixels (mask/labels > 0). Do NOT premultiply maps by the mask:
-    zero-filling changes the percentile semantics (with a small ROI the
-    threshold silently drops to 0 and 'present' becomes 'any signal').
-
-    Returns (els, M, coverage):
-        M[i, j]  = fraction of i's (row) signal where j (column) is present.
-        The classic M1/M2 pair for elements i, j is the mirrored pair
-        M[i, j] (i's signal in j) and M[j, i] (j's signal in i).
-        Values read as percentages of SIGNAL MASS, not area.
-        coverage[el] = fraction of ROI pixels 'present' (sanity flag:
-        pairs with both coverages < ~0.3% give noise-level Manders).
-    """
+    M[i,j] = fraction of i's signal in pixels where j is present.
+    Returns (M, coverage). roi excluded, not zeroed."""
     X = _stack(channels, elements)
     n = len(elements)
     rm = roi.ravel() > 0 if roi is not None else None
@@ -122,8 +78,7 @@ def manders_matrix(channels, elements, presence_pct=99.0, roi=None):
 
 # ------------------------------------------------------ punctate clusters
 def object_colocalization(points_a, points_b, r_max=3.0):
-    """Do particles of A and B coincide? (centroid KDTree, r_max = 'same
-    particle' in px). Returns asymmetric coincidence fractions."""
+    """Coincidence fractions between two point sets within r_max pixels."""
     a, b = np.asarray(points_a, float), np.asarray(points_b, float)
     if len(a) == 0 or len(b) == 0:
         return {'n_a': len(a), 'n_b': len(b),
@@ -140,10 +95,7 @@ def object_colocalization(points_a, points_b, r_max=3.0):
 # ------------------------------------------------------------- plots
 def plot_heatmap(mat, elements, title='', diverging=True,
                  vmin=None, vmax=None, fmt='{:.2f}', ax=None):
-    """Element x element heatmap WITH the value printed in each square.
-    diverging=True (Pearson/Spearman: red-blue, -1..1) or False
-    (Manders/overlap: sequential, 0..1)."""
-    import matplotlib.pyplot as plt
+    """Element x element heatmap with values printed in each cell."""
     n = len(elements)
     if ax is None:
         fig, ax = plt.subplots(figsize=(0.45 * n + 3, 0.45 * n + 2))
@@ -169,10 +121,7 @@ def plot_heatmap(mat, elements, title='', diverging=True,
 
 
 def plot_pair(channels, a, b, log=True, bins=128, ax=None):
-    """The single-pair deep-dive: A vs B intensity scatter (log-log).
-    Shows what no matrix cell can: correlation strength, saturation,
-    the shared background floor, hotspot leverage."""
-    import matplotlib.pyplot as plt
+    """Log-log 2D histogram of one element pair's intensities."""
     if ax is None:
         fig, ax = plt.subplots(figsize=(5.5, 5.5))
     else:
@@ -187,12 +136,7 @@ def plot_pair(channels, a, b, log=True, bins=128, ax=None):
     return fig, ax
 
 def split_matrix(upper, lower):
-    """
-    Combine two symmetric matrices into one: upper triangle from `upper`,
-    mirrored lower triangle from `lower`, diagonal blank.
-    Reading: for pair (i, j), the cell above the diagonal is `upper[i, j]`;
-    the mirrored cell below is `lower` for the SAME pair.
-    """
+    """Combine two symmetric matrices: upper triangle from one, lower from the other."""
     U, L = np.asarray(upper, float), np.asarray(lower, float)
     M = U.copy()
     iu = np.triu_indices_from(M, k=1)
@@ -203,18 +147,14 @@ def split_matrix(upper, lower):
 
 # ------------------------------------------------------- significance
 def _crop_to_block_multiple(img, block_size):
-    """Crop (never zero-pad) to a multiple of block_size — padding
-    would let fake all-zero blocks land inside the domain after
-    shuffling and contaminate the null distribution."""
+    """Crop to a multiple of block_size (no zero-padding)."""
     h, w = img.shape
     return img[: (h // block_size) * block_size,
                : (w // block_size) * block_size]
 
 
 def _block_shuffle(img, block_size, rng):
-    """Shuffle block_size x block_size tiles, vectorized. Preserves
-    everything inside blocks (noise, cluster shapes, quantization),
-    destroys only the large-scale arrangement."""
+    """Randomly shuffle square tiles of the given size."""
     h, w = img.shape
     nbh, nbw = h // block_size, w // block_size
     blocks = (img.reshape(nbh, block_size, nbw, block_size)
@@ -227,22 +167,9 @@ def _block_shuffle(img, block_size, rng):
 
 
 def costes_p(map_a, map_b, block_size=8, iterations=500, seed=0):
-    """
-    Costes randomization test (Costes et al. 2004): is the real Pearson r
-    between two maps higher than expected from randomly block-shuffled
-    versions of map_b (map_a is never shuffled)?
+    """Block-shuffle randomization test for Pearson r (Costes et al. 2004).
 
-    The block shuffle preserves LOCAL texture (noise, cluster shapes,
-    quantization) while destroying the large-scale pairing — a far more
-    honest null than pixel shuffling. block_size should be ~2-3x the
-    typical structure scale: too small, blocks fragment structures
-    (null too easy to beat); too large, structures stay intact
-    (null too hard to beat). Try block_size in {8, 16, 32} on one
-    pair and check p is stable.
-
-    Returns (real_r, p_value, null_distribution). Plot the histogram
-    with the real_r line yourself — that figure belongs in a paper.
-    """
+    Returns (real_r, p_value, null_distribution)."""
     rng = np.random.RandomState(seed)
     a = _crop_to_block_multiple(np.asarray(map_a, float), block_size)
     b = _crop_to_block_multiple(np.asarray(map_b, float), block_size)
@@ -264,7 +191,7 @@ def costes_p(map_a, map_b, block_size=8, iterations=500, seed=0):
 
 # ------------------------------------------------------------ selection
 def pairs_above(elements, corr, threshold=0.25):
-    """DataFrame of pairs with |r| >= threshold, strongest first."""
+    """DataFrame of pairs with |r| >= threshold, sorted by |r|."""
     rows = []
     n = len(elements)
     for i in range(n):
@@ -279,12 +206,7 @@ def pairs_above(elements, corr, threshold=0.25):
 
 
 def lone_elements(elements, corr, threshold=0.25):
-    """
-    Elements with |r| < threshold against EVERY other element.
-    Use to FLAG loners for review — do not auto-drop: an element that
-    correlates with nothing may be the informative independent signal.
-    Returns (lone, connected).
-    """
+    """Elements uncorrelated (|r| < threshold) with every other element."""
     n = len(elements)
     lone, connected = [], []
     for i, el in enumerate(elements):
@@ -310,17 +232,7 @@ def _pair_corr(u, v):
 
 
 def batch_similarity(sample_mats, remove_mean=True):
-    """
-    Do element-relationship STRUCTURES agree across samples?
-
-    sample_mats : dict sample -> (n_elements x n_elements) matrix
-                  (from pearson_matrix / spearman_matrix)
-    remove_mean : subtract the batch-mean structure first. Recommended:
-        every sample shares an anatomy-driven base pattern which
-        otherwise inflates all similarities toward ~0.8.
-
-    Returns (samples, similarity_matrix).
-    """
+    """Pairwise similarity of correlation-structure vectors across samples."""
     samples = list(sample_mats)
     V = np.stack([_triu_vec(sample_mats[s]) for s in samples])
     if remove_mean:
@@ -331,13 +243,7 @@ def batch_similarity(sample_mats, remove_mean=True):
 
 
 def mantel_p(mat_a, mat_b, n_perm=1000, seed=0):
-    """
-    Significance of similarity between two correlation structures.
-    Element-label permutation (NOT naive vector correlation: matrix
-    entries are dependent — Ca-Zn and Ca-P share Ca — so the naive
-    p-value is anticonservative).
-    Returns (similarity, p).
-    """
+    """Permutation test for similarity between two correlation matrices."""
     rng = np.random.default_rng(seed)
     A = np.asarray(mat_a, float)
     obs = _pair_corr(_triu_vec(A), _triu_vec(mat_b))
