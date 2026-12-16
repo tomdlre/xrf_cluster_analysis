@@ -2,7 +2,7 @@
 
 A Python pipeline for analysing **X-ray fluorescence (XRF) elemental imaging** of biological samples. It loads per-element intensity maps, cleans them, measures element colocalisation, spatially clusters co-localised elemental signatures, segments nuclei with CellPose, and computes region / cluster statistics.
 
-> **Status:** early-stage research code. Some modules (PCA in particular) are work-in-progress — see [Status](#status).
+> **Status:** early-stage research code. Some modules (PCA in particular) are work-in-progress.
 
 ## What it does
 
